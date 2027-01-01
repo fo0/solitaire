@@ -278,7 +278,8 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
     if (isAutoCompleting || !currentState || currentState.status !== 'playing') return;
 
     const now = Date.now();
-    const key = sourceKey(source);
+    const leadCard = getSourceCards(currentState, source)[0];
+    const key = `${sourceKey(source)}:${leadCard ?? 'none'}`;
     const isRapidRepeat = lastClickInfo !== null && lastClickInfo.key === key && now - lastClickInfo.at < DOUBLE_CLICK_MS;
     lastClickInfo = { key, at: now };
 
@@ -301,7 +302,7 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
     }
 
     // Toggle off if clicking the exact same selected card (slow second click)
-    if (selection && sourceKey(selection) === key) {
+    if (selection && sourceKey(selection) === sourceKey(source)) {
       selection = null;
       renderNow();
       return;

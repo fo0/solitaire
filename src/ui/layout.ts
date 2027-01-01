@@ -16,7 +16,7 @@ const WORST_CASE_DOWN_COUNT = 6;
 const WORST_CASE_UP_STEPS = 12; // 13 face-up cards = 12 overlaps + 1 full card
 const MIN_DOWN_STEP = 6;
 const TARGET_MIN_DOWN_FOR_SIZING = 7;
-const TARGET_MIN_UP_FOR_SIZING = 19;
+const TARGET_MIN_UP_FOR_SIZING = 21;
 
 export function computeBoardLayout(availW: number, availH: number): BoardLayoutMetrics {
   const safeW = Math.max(320, availW);
@@ -39,7 +39,7 @@ export function computeBoardLayout(availW: number, availH: number): BoardLayoutM
   const cardH = Math.round(cardW * 1.5);
   const boardInnerW = cardW * 7 + colGap * 6;
   const availTableauH = Math.max(cardH, safeH - cardH - rowGap);
-  const wasteFanOffset = Math.max(18, Math.round(cardW * 0.27));
+  const wasteFanOffset = Math.max(24, Math.round(cardW * 0.42));
 
   return {
     cardW,

@@ -14,6 +14,8 @@ import {
 } from './game/rules';
 import { findHint } from './game/solver';
 import type { GameState, HintMove } from './game/types';
+import { createInstallController } from './pwa/install';
+import { createUpdateController } from './pwa/updater';
 import {
   createFreshProfile,
   deleteSolitaireProfile,
@@ -22,11 +24,7 @@ import {
   type SaveProfile,
 } from './storage/save';
 import { createBoardView } from './ui/board';
-import {
-  createDialogManager,
-  type InstallViewState,
-  type UpdateViewState,
-} from './ui/dialogs';
+import { createDialogManager } from './ui/dialogs';
 import { formatDuration } from './ui/format';
 
 function prefersReducedMotion(): boolean {
@@ -47,13 +45,8 @@ function bootstrap(): void {
     profile.game.status === 'playing' && !document.hidden ? Date.now() : null;
   let persistRequested = false;
 
-  const installState: InstallViewState = { isStandalone: false, canPromptInstall: false };
-  const updateState: UpdateViewState = {
-    installedVersion: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0',
-    status: 'up-to-date',
-    availableVersion: null,
-    availableNotes: [],
-  };
+  const installController = createInstallController();
+  const updateController = createUpdateController();
 
   // Shell DOM
   const shell = document.createElement('div');
@@ -103,6 +96,9 @@ function bootstrap(): void {
   installTopBtn.dataset.testid = 'btn-topbar-install';
   installTopBtn.textContent = 'Installieren';
   installTopBtn.hidden = true;
+  installTopBtn.addEventListener('click', () => {
+    void installController.triggerInstall();
+  });
 
   const menuBtn = document.createElement('button');
   menuBtn.type = 'button';
@@ -307,7 +303,12 @@ function bootstrap(): void {
       dialogs.openLost(profile.game);
     },
     onCancelGiveUp() {
-      dialogs.openMenu(profile.game, profile.stats, installState, updateState);
+      dialogs.openMenu(
+        profile.game,
+        profile.stats,
+        installController.getState(),
+        updateController.getState(),
+      );
     },
     onRequestDeleteProfile() {
       dialogs.openConfirmDeleteProfile();
@@ -325,7 +326,12 @@ function bootstrap(): void {
       syncStatusDialogs();
     },
     onCancelDeleteProfile() {
-      dialogs.openMenu(profile.game, profile.stats, installState, updateState);
+      dialogs.openMenu(
+        profile.game,
+        profile.stats,
+        installController.getState(),
+        updateController.getState(),
+      );
     },
     onStuckUndo() {
       const undone = applyUndo(profile.game);
@@ -354,19 +360,24 @@ function bootstrap(): void {
       startLevel(Math.max(1, profile.currentLevel - 1));
     },
     onInstallClick() {
-      // Wired in Step 4
+      void installController.triggerInstall();
     },
     onCheckUpdates() {
-      // Wired in Step 4
+      void updateController.checkForUpdates(true);
     },
     onApplyUpdate() {
-      // Wired in Step 4
+      void updateController.applyUpdate(() => {
+        persistNow();
+      });
     },
   });
 
   function renderHud(): void {
     const game = profile.game;
     const lvlDef = getLevel(game.level);
+    const installState = installController.getState();
+    const updateState = updateController.getState();
+
     hudLevel.textContent = `Stufe ${lvlDef.level} · ${lvlDef.name}`;
     hudTime.textContent = formatDuration(game.elapsedMs);
     hudMoves.textContent = game.moves === 1 ? '1 Zug' : `${game.moves} Züge`;
@@ -399,6 +410,26 @@ function bootstrap(): void {
     board.render(profile.game, activeHint, autoCompleting);
   }
 
+  installController.subscribe(() => {
+    renderHud();
+    dialogs.refreshMenu(
+      profile.game,
+      profile.stats,
+      installController.getState(),
+      updateController.getState(),
+    );
+  });
+
+  updateController.subscribe(() => {
+    renderHud();
+    dialogs.refreshMenu(
+      profile.game,
+      profile.stats,
+      installController.getState(),
+      updateController.getState(),
+    );
+  });
+
   hintBtn.addEventListener('click', () => {
     if (autoCompleting || profile.game.status !== 'playing' || profile.game.hintsLeft <= 0) return;
     if (activeHint) return;
@@ -424,7 +455,12 @@ function bootstrap(): void {
   menuBtn.addEventListener('click', () => {
     persistNow();
     renderHud();
-    dialogs.openMenu(profile.game, profile.stats, installState, updateState);
+    dialogs.openMenu(
+      profile.game,
+      profile.stats,
+      installController.getState(),
+      updateController.getState(),
+    );
   });
 
   document.addEventListener('keydown', (event) => {
@@ -471,6 +507,11 @@ function bootstrap(): void {
 
   if (loaded.recoveredFromBroken) {
     dialogs.showToast('Beschädigter Spielstand gesichert. Neues Spiel auf Stufe 1 gestartet.');
+  }
+
+  const justUpdatedVersion = updateController.consumeJustUpdatedVersion();
+  if (justUpdatedVersion) {
+    dialogs.showToast(`Aktualisiert auf Version ${justUpdatedVersion}`);
   }
 }
 
