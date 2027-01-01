@@ -1,5 +1,5 @@
 import './styles/main.css';
-import { getLevel, LEVELS, MAX_LEVEL, pickNextSeed } from './game/levels';
+import { getLevel, MAX_LEVEL, pickNextSeed } from './game/levels';
 import {
   applyUndo,
   canAutoComplete,
@@ -14,30 +14,20 @@ import {
 } from './game/rules';
 import { findHint } from './game/solver';
 import type { GameState, HintMove } from './game/types';
+import {
+  createFreshProfile,
+  deleteSolitaireProfile,
+  loadProfile,
+  saveProfile,
+  type SaveProfile,
+} from './storage/save';
 import { createBoardView } from './ui/board';
 import {
   createDialogManager,
   type InstallViewState,
-  type LevelStats,
   type UpdateViewState,
 } from './ui/dialogs';
 import { formatDuration } from './ui/format';
-
-function createInitialStats(): Record<string, LevelStats> {
-  const stats: Record<string, LevelStats> = {};
-  for (const lvl of LEVELS) {
-    stats[String(lvl.level)] = { played: 0, won: 0, bestTimeMs: null };
-  }
-  return stats;
-}
-
-function createInitialPlayedSeeds(): Record<string, number[]> {
-  const played: Record<string, number[]> = {};
-  for (const lvl of LEVELS) {
-    played[String(lvl.level)] = [];
-  }
-  return played;
-}
 
 function prefersReducedMotion(): boolean {
   return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
@@ -47,22 +37,19 @@ function bootstrap(): void {
   const appRoot = document.getElementById('app');
   if (!appRoot) return;
 
-  let currentLevel = 1;
-  let playedSeeds = createInitialPlayedSeeds();
-  let stats = createInitialStats();
-
-  const firstPick = pickNextSeed(1, []);
-  playedSeeds['1'] = firstPick.nextPlayedSeeds;
-  let game: GameState = createGame(1, firstPick.seed);
+  const loaded = loadProfile();
+  let profile: SaveProfile = loaded.profile;
 
   let activeHint: HintMove | null = null;
   let autoCompleting = false;
   let autoCompleteTimer: number | null = null;
-  let timerAnchorMs: number | null = document.hidden ? null : Date.now();
+  let timerAnchorMs: number | null =
+    profile.game.status === 'playing' && !document.hidden ? Date.now() : null;
+  let persistRequested = false;
 
   const installState: InstallViewState = { isStandalone: false, canPromptInstall: false };
   const updateState: UpdateViewState = {
-    installedVersion: '1.0.0',
+    installedVersion: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0',
     status: 'up-to-date',
     availableVersion: null,
     availableNotes: [],
@@ -135,30 +122,47 @@ function bootstrap(): void {
   topbar.append(infoGroup, actionsGroup);
 
   function flushElapsedTime(): void {
-    if (game.status !== 'playing' || document.hidden) {
+    if (profile.game.status !== 'playing' || document.hidden) {
       timerAnchorMs = null;
       return;
     }
     const now = Date.now();
     if (timerAnchorMs !== null) {
       const delta = Math.max(0, now - timerAnchorMs);
-      game.elapsedMs += delta;
+      profile.game.elapsedMs += delta;
     }
     timerAnchorMs = now;
   }
 
+  function persistNow(): void {
+    flushElapsedTime();
+    saveProfile(profile);
+  }
+
+  function requestPersistentStorageOnce(): void {
+    if (persistRequested) return;
+    persistRequested = true;
+    try {
+      void navigator.storage?.persist?.().catch(() => false);
+    } catch {
+      // Non-fatal if storage.persist is unavailable or rejected
+    }
+  }
+
   function recordStatsIfFinished(): void {
+    const game = profile.game;
     if (game.countedInStats) return;
     if (game.status !== 'won' && game.status !== 'lost') return;
     const key = String(game.level);
-    const entry = stats[key] ?? { played: 0, won: 0, bestTimeMs: null };
+    const entry = profile.stats[key] ?? { played: 0, won: 0, bestTimeMs: null };
     entry.played += 1;
     if (game.status === 'won') {
       entry.won += 1;
       entry.bestTimeMs =
         entry.bestTimeMs === null ? game.elapsedMs : Math.min(entry.bestTimeMs, game.elapsedMs);
+      profile.highestLevel = Math.max(profile.highestLevel, Math.min(MAX_LEVEL, game.level + 1));
     }
-    stats[key] = entry;
+    profile.stats[key] = entry;
     game.countedInStats = true;
   }
 
@@ -173,35 +177,40 @@ function bootstrap(): void {
   function startLevel(levelNumber: number, excludeSeed?: number): void {
     stopAutoComplete();
     const clamped = Math.max(1, Math.min(MAX_LEVEL, levelNumber));
-    currentLevel = clamped;
+    profile.currentLevel = clamped;
+    profile.highestLevel = Math.max(profile.highestLevel, clamped);
     const key = String(clamped);
-    const existing = playedSeeds[key] ?? [];
+    const existing = profile.playedSeeds[key] ?? [];
     const picked = pickNextSeed(clamped, existing, excludeSeed);
-    playedSeeds[key] = picked.nextPlayedSeeds;
-    game = createGame(clamped, picked.seed);
+    profile.playedSeeds[key] = picked.nextPlayedSeeds;
+    profile.game = createGame(clamped, picked.seed);
     activeHint = null;
     timerAnchorMs = document.hidden ? null : Date.now();
     dialogs.closeAll();
     board.clearSelection();
+    saveProfile(profile);
     renderAll();
+    syncStatusDialogs();
   }
 
   function applyNextState(next: GameState | null): void {
     if (!next) return;
     flushElapsedTime();
-    next.elapsedMs = game.elapsedMs;
-    game = next;
+    next.elapsedMs = profile.game.elapsedMs;
+    profile.game = next;
     activeHint = null;
+    requestPersistentStorageOnce();
     recordStatsIfFinished();
-    if (game.status !== 'playing') {
+    if (profile.game.status !== 'playing') {
       timerAnchorMs = null;
     }
+    saveProfile(profile);
     renderAll();
     syncStatusDialogs();
   }
 
   function runAutoComplete(): void {
-    if (autoCompleting || !canAutoComplete(game)) return;
+    if (autoCompleting || !canAutoComplete(profile.game)) return;
     autoCompleting = true;
     activeHint = null;
     board.clearSelection();
@@ -209,30 +218,34 @@ function bootstrap(): void {
 
     const step = (): void => {
       if (!autoCompleting) return;
-      const move = nextAutoCompleteMove(game);
+      const move = nextAutoCompleteMove(profile.game);
       if (!move) {
         stopAutoComplete();
+        saveProfile(profile);
         renderAll();
         syncStatusDialogs();
         return;
       }
       flushElapsedTime();
-      const next = moveTableauToFoundation(game, move.fromCol);
+      const next = moveTableauToFoundation(profile.game, move.fromCol);
       if (!next) {
         stopAutoComplete();
+        saveProfile(profile);
         renderAll();
         return;
       }
-      next.elapsedMs = game.elapsedMs;
-      game = next;
+      next.elapsedMs = profile.game.elapsedMs;
+      profile.game = next;
       recordStatsIfFinished();
-      if (game.status === 'won') {
+      if (profile.game.status === 'won') {
         stopAutoComplete();
         timerAnchorMs = null;
+        saveProfile(profile);
         renderAll();
         syncStatusDialogs();
         return;
       }
+      saveProfile(profile);
       renderAll();
       if (prefersReducedMotion()) {
         step();
@@ -245,30 +258,30 @@ function bootstrap(): void {
   }
 
   function syncStatusDialogs(): void {
-    if (game.status === 'won') {
-      dialogs.openWon(game);
-    } else if (game.status === 'lost') {
-      dialogs.openLost(game);
-    } else if (game.status === 'stuck') {
-      dialogs.openStuck(game.undosLeft);
+    if (profile.game.status === 'won') {
+      dialogs.openWon(profile.game);
+    } else if (profile.game.status === 'lost') {
+      dialogs.openLost(profile.game);
+    } else if (profile.game.status === 'stuck') {
+      dialogs.openStuck(profile.game.undosLeft);
     }
   }
 
   const board = createBoardView({
     onStockClick() {
-      applyNextState(drawOrRecycleStock(game));
+      applyNextState(drawOrRecycleStock(profile.game));
     },
     onWasteToFoundation() {
-      applyNextState(moveWasteToFoundation(game));
+      applyNextState(moveWasteToFoundation(profile.game));
     },
     onWasteToTableau(toCol) {
-      applyNextState(moveWasteToTableau(game, toCol));
+      applyNextState(moveWasteToTableau(profile.game, toCol));
     },
     onTableauToFoundation(fromCol) {
-      applyNextState(moveTableauToFoundation(game, fromCol));
+      applyNextState(moveTableauToFoundation(profile.game, fromCol));
     },
     onTableauToTableau(fromCol, cardIndex, toCol) {
-      applyNextState(moveTableauToTableau(game, fromCol, cardIndex, toCol));
+      applyNextState(moveTableauToTableau(profile.game, fromCol, cardIndex, toCol));
     },
     onAutoComplete() {
       runAutoComplete();
@@ -285,29 +298,37 @@ function bootstrap(): void {
     onConfirmGiveUp() {
       stopAutoComplete();
       flushElapsedTime();
-      game = giveUp(game);
+      profile.game = giveUp(profile.game);
       recordStatsIfFinished();
       timerAnchorMs = null;
+      saveProfile(profile);
       dialogs.closeAll();
       renderAll();
-      dialogs.openLost(game);
+      dialogs.openLost(profile.game);
     },
     onCancelGiveUp() {
-      dialogs.openMenu(game, stats, installState, updateState);
+      dialogs.openMenu(profile.game, profile.stats, installState, updateState);
     },
     onRequestDeleteProfile() {
       dialogs.openConfirmDeleteProfile();
     },
     onConfirmDeleteProfile() {
-      playedSeeds = createInitialPlayedSeeds();
-      stats = createInitialStats();
-      startLevel(1);
+      stopAutoComplete();
+      deleteSolitaireProfile();
+      profile = createFreshProfile();
+      saveProfile(profile);
+      activeHint = null;
+      timerAnchorMs = document.hidden ? null : Date.now();
+      dialogs.closeAll();
+      board.clearSelection();
+      renderAll();
+      syncStatusDialogs();
     },
     onCancelDeleteProfile() {
-      dialogs.openMenu(game, stats, installState, updateState);
+      dialogs.openMenu(profile.game, profile.stats, installState, updateState);
     },
     onStuckUndo() {
-      const undone = applyUndo(game);
+      const undone = applyUndo(profile.game);
       if (undone) {
         dialogs.closeAll();
         applyNextState(undone);
@@ -315,21 +336,22 @@ function bootstrap(): void {
     },
     onStuckGiveUp() {
       flushElapsedTime();
-      game = giveUp(game);
+      profile.game = giveUp(profile.game);
       recordStatsIfFinished();
       timerAnchorMs = null;
+      saveProfile(profile);
       dialogs.closeAll();
       renderAll();
-      dialogs.openLost(game);
+      dialogs.openLost(profile.game);
     },
     onNextLevel() {
-      startLevel(Math.min(MAX_LEVEL, currentLevel + 1));
+      startLevel(Math.min(MAX_LEVEL, profile.currentLevel + 1));
     },
     onRetryLevel() {
-      startLevel(currentLevel, game.seed);
+      startLevel(profile.currentLevel, profile.game.seed);
     },
     onPreviousLevel() {
-      startLevel(Math.max(1, currentLevel - 1));
+      startLevel(Math.max(1, profile.currentLevel - 1));
     },
     onInstallClick() {
       // Wired in Step 4
@@ -343,6 +365,7 @@ function bootstrap(): void {
   });
 
   function renderHud(): void {
+    const game = profile.game;
     const lvlDef = getLevel(game.level);
     hudLevel.textContent = `Stufe ${lvlDef.level} · ${lvlDef.name}`;
     hudTime.textContent = formatDuration(game.elapsedMs);
@@ -373,23 +396,25 @@ function bootstrap(): void {
 
   function renderAll(): void {
     renderHud();
-    board.render(game, activeHint, autoCompleting);
+    board.render(profile.game, activeHint, autoCompleting);
   }
 
   hintBtn.addEventListener('click', () => {
-    if (autoCompleting || game.status !== 'playing' || game.hintsLeft <= 0) return;
+    if (autoCompleting || profile.game.status !== 'playing' || profile.game.hintsLeft <= 0) return;
     if (activeHint) return;
-    const hint = findHint(game);
+    const hint = findHint(profile.game);
     if (!hint) return;
-    game.hintsLeft -= 1;
+    flushElapsedTime();
+    profile.game.hintsLeft -= 1;
     activeHint = hint;
     board.clearSelection();
+    saveProfile(profile);
     renderAll();
   });
 
   undoBtn.addEventListener('click', () => {
     if (autoCompleting) return;
-    const undone = applyUndo(game);
+    const undone = applyUndo(profile.game);
     if (undone) {
       dialogs.closeAll();
       applyNextState(undone);
@@ -397,9 +422,9 @@ function bootstrap(): void {
   });
 
   menuBtn.addEventListener('click', () => {
-    flushElapsedTime();
+    persistNow();
     renderHud();
-    dialogs.openMenu(game, stats, installState, updateState);
+    dialogs.openMenu(profile.game, profile.stats, installState, updateState);
   });
 
   document.addEventListener('keydown', (event) => {
@@ -417,17 +442,24 @@ function bootstrap(): void {
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      flushElapsedTime();
+      persistNow();
       timerAnchorMs = null;
-    } else if (game.status === 'playing') {
+    } else if (profile.game.status === 'playing') {
       timerAnchorMs = Date.now();
     }
   });
 
+  window.addEventListener('pagehide', () => {
+    persistNow();
+  });
+  window.addEventListener('beforeunload', () => {
+    persistNow();
+  });
+
   window.setInterval(() => {
-    if (game.status === 'playing' && !document.hidden) {
+    if (profile.game.status === 'playing' && !document.hidden) {
       flushElapsedTime();
-      hudTime.textContent = formatDuration(game.elapsedMs);
+      hudTime.textContent = formatDuration(profile.game.elapsedMs);
     }
   }, 500);
 
@@ -436,6 +468,10 @@ function bootstrap(): void {
 
   renderAll();
   syncStatusDialogs();
+
+  if (loaded.recoveredFromBroken) {
+    dialogs.showToast('Beschädigter Spielstand gesichert. Neues Spiel auf Stufe 1 gestartet.');
+  }
 }
 
 bootstrap();
