@@ -1,0 +1,6 @@
+{
+  "1.0.0": [
+    "Erste Version von Klondike Solitaire mit 8 Stufen und 640 gewinnbaren Startwerten",
+    "Offline spielbar als installierbare Web-App mit automatischer Spielstand-Sicherung"
+  ]
+}
