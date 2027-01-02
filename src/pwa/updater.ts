@@ -76,7 +76,7 @@ export function createUpdateController(): UpdateController {
   let swUpdateReady = false;
   let lastCheckAt = 0;
   let checkInFlight: Promise<void> | null = null;
-  let activeCheckSource: UpdateCheckSource | null = null;
+  let lastCheckSource: UpdateCheckSource = 'startup';
   const listeners = new Set<(state: UpdateViewState) => void>();
 
   const getState = (): UpdateViewState => ({
@@ -109,7 +109,7 @@ export function createUpdateController(): UpdateController {
     immediate: true,
     onNeedRefresh() {
       swUpdateReady = true;
-      const eligible = activeCheckSource !== 'hourly' && activeCheckSource !== 'manual';
+      const eligible = lastCheckSource === 'startup' || lastCheckSource === 'visibility';
       void fetchRemoteVersion().then((remote) => {
         availableVersion = remote?.version ?? availableVersion;
         availableNotes = remote?.notes ?? availableNotes;
@@ -131,6 +131,7 @@ export function createUpdateController(): UpdateController {
   });
 
   const runCheck = async (source: UpdateCheckSource): Promise<void> => {
+    lastCheckSource = source;
     const eligibleForSource = source === 'startup' || source === 'visibility';
     status = 'checking';
     autoPromptEligible = false;
@@ -196,10 +197,9 @@ export function createUpdateController(): UpdateController {
     if (checkInFlight) {
       return checkInFlight;
     }
-    activeCheckSource = source;
+    lastCheckSource = source;
     checkInFlight = runCheck(source).finally(() => {
       checkInFlight = null;
-      activeCheckSource = null;
     });
     return checkInFlight;
   };
