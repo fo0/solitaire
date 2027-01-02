@@ -1,14 +1,18 @@
-import { LEVELS, MAX_LEVEL } from '../game/levels';
+import type { DailyProgress } from '../game/daily';
+import { MAX_LEVEL } from '../game/levels';
+import { aggregateStats, type ExtendedStats, type LevelStats } from '../game/stats';
 import type { GameState } from '../game/types';
 import type { I18nController, LanguageSetting } from '../i18n';
-import type { AnimationSetting, AppSettings } from '../storage/save';
+import type {
+  AnimationSetting,
+  AppSettings,
+  CardBackSetting,
+  TableColorSetting,
+  ThemeSetting,
+} from '../storage/save';
 import { formatDuration } from './format';
 
-export interface LevelStats {
-  played: number;
-  won: number;
-  bestTimeMs: number | null;
-}
+export type { LevelStats } from '../game/stats';
 
 export type UpdateStatus = 'checking' | 'up-to-date' | 'available' | 'offline';
 
@@ -30,6 +34,13 @@ export interface ImportPreviewInfo {
   totalPlayed: number;
 }
 
+export interface MenuDailyInfo {
+  todayDateKey: string;
+  activeDateKey: string | null;
+  completedToday: boolean;
+  currentStreak: number;
+}
+
 export interface DialogCallbacks {
   i18n: I18nController;
   onCloseMenu(): void;
@@ -37,8 +48,13 @@ export interface DialogCallbacks {
   onCloseSettings(returnToMenu: boolean): void;
   onUpdateSettings(patch: Partial<AppSettings>): void;
   onVolumePreview(): void;
+  onOpenStats(): void;
+  onCloseStats(returnToMenu: boolean): void;
   onOpenHowToPlay(): void;
   onCloseHowToPlay(returnToMenu: boolean): void;
+  onStartDaily(): void;
+  onBackToCampaign(): void;
+  onRetryDaily(): void;
   onExportBackup(): void;
   onImportBackupFile(file: File): void;
   onConfirmImportBackup(): void;
@@ -66,6 +82,7 @@ export type ActiveDialogKind =
   | null
   | 'menu'
   | 'settings'
+  | 'stats'
   | 'how-to-play'
   | 'confirm-restart'
   | 'confirm-give-up'
@@ -81,26 +98,40 @@ export interface DialogManager {
   getActiveDialog(): ActiveDialogKind;
   openMenu(
     game: GameState,
-    stats: Record<string, LevelStats>,
+    dailyInfo: MenuDailyInfo,
     installState: InstallViewState,
     updateState: UpdateViewState,
   ): void;
   refreshMenu(
     game: GameState,
-    stats: Record<string, LevelStats>,
+    dailyInfo: MenuDailyInfo,
     installState: InstallViewState,
     updateState: UpdateViewState,
   ): void;
   openSettings(settings: AppSettings): void;
   refreshSettings(settings: AppSettings): void;
+  openStats(
+    stats: Record<string, LevelStats>,
+    extendedStats: ExtendedStats,
+    daily: DailyProgress,
+    currentLevel: number,
+  ): void;
+  refreshStats(
+    stats: Record<string, LevelStats>,
+    extendedStats: ExtendedStats,
+    daily: DailyProgress,
+    currentLevel: number,
+  ): void;
   openHowToPlay(openedFromMenu: boolean): void;
   openConfirmRestart(movesMade: number): void;
-  openConfirmGiveUp(): void;
+  openConfirmGiveUp(isDaily?: boolean): void;
   openConfirmDeleteProfile(): void;
   openConfirmImport(preview: ImportPreviewInfo): void;
   openStuck(undosLeft: number): void;
   openWon(game: GameState): void;
+  openDailyWon(game: GameState, dateKey: string, daily: DailyProgress): void;
   openLost(game: GameState): void;
+  openDailyLost(game: GameState, dateKey: string): void;
   closeAll(): void;
   handleEscape(): boolean;
   showToast(message: string, durationMs?: number): void;
@@ -144,6 +175,7 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
   const isClosable = (kind: ActiveDialogKind): boolean =>
     kind === 'menu' ||
     kind === 'settings' ||
+    kind === 'stats' ||
     kind === 'how-to-play' ||
     kind === 'confirm-restart' ||
     kind === 'confirm-give-up' ||
@@ -181,6 +213,8 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
       callbacks.onCloseMenu();
     } else if (activeDialog === 'settings') {
       callbacks.onCloseSettings(false);
+    } else if (activeDialog === 'stats') {
+      callbacks.onCloseStats(false);
     } else if (activeDialog === 'how-to-play') {
       callbacks.onCloseHowToPlay(howToPlayFromMenu);
     } else if (activeDialog === 'confirm-restart') {
@@ -211,7 +245,7 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
 
   function buildMenuPanel(
     game: GameState,
-    stats: Record<string, LevelStats>,
+    dailyInfo: MenuDailyInfo,
     installState: InstallViewState,
     updateState: UpdateViewState,
   ): HTMLElement {
@@ -233,7 +267,7 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
 
     const body = el('div', 'dialog-body');
 
-    // Section 1: Game actions
+    // Section 1: Game actions & Daily Challenge
     const gameSec = el('div', 'dialog-section');
     gameSec.appendChild(el('h3', undefined, i18n.t('menuSectionGame')));
     const gameBtnRow = el('div', 'dialog-btn-row');
@@ -251,10 +285,42 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
     giveUpBtn.addEventListener('click', () => callbacks.onRequestGiveUp());
 
     gameBtnRow.append(restartBtn, giveUpBtn);
+
+    if (dailyInfo.activeDateKey !== null) {
+      const backCampaignBtn = el('button', 'btn btn-primary', i18n.t('btnBackToCampaign'));
+      backCampaignBtn.type = 'button';
+      backCampaignBtn.dataset.testid = 'btn-back-to-campaign';
+      backCampaignBtn.addEventListener('click', () => callbacks.onBackToCampaign());
+      gameBtnRow.appendChild(backCampaignBtn);
+    } else {
+      const dailyBtn = el('button', 'btn btn-primary', i18n.t('btnMenuDaily'));
+      dailyBtn.type = 'button';
+      dailyBtn.dataset.testid = 'btn-menu-daily';
+      dailyBtn.addEventListener('click', () => callbacks.onStartDaily());
+      gameBtnRow.appendChild(dailyBtn);
+    }
+
     gameSec.appendChild(gameBtnRow);
+
+    const dailyHintText =
+      dailyInfo.activeDateKey !== null
+        ? i18n.t('menuDailyActiveHint', { date: dailyInfo.activeDateKey })
+        : dailyInfo.completedToday
+          ? i18n.t('menuDailyDoneHint', {
+              date: dailyInfo.todayDateKey,
+              streak: dailyInfo.currentStreak,
+            })
+          : i18n.t('menuDailyHint', {
+              date: dailyInfo.todayDateKey,
+              streak: dailyInfo.currentStreak,
+            });
+    const dailyHint = el('p', 'install-hint menu-daily-hint', dailyHintText);
+    dailyHint.dataset.testid = 'menu-daily-hint';
+    gameSec.appendChild(dailyHint);
+
     body.appendChild(gameSec);
 
-    // Section 2: Settings & Help
+    // Section 2: Settings, Statistics & Help
     const helpSec = el('div', 'dialog-section');
     helpSec.appendChild(el('h3', undefined, i18n.t('menuSectionHelpSettings')));
     const helpBtnRow = el('div', 'dialog-btn-row');
@@ -264,12 +330,17 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
     settingsBtn.dataset.testid = 'btn-menu-settings';
     settingsBtn.addEventListener('click', () => callbacks.onOpenSettings());
 
+    const statsBtn = el('button', 'btn', i18n.t('btnOpenStats'));
+    statsBtn.type = 'button';
+    statsBtn.dataset.testid = 'btn-menu-stats';
+    statsBtn.addEventListener('click', () => callbacks.onOpenStats());
+
     const howToPlayBtn = el('button', 'btn', i18n.t('btnHowToPlay'));
     howToPlayBtn.type = 'button';
     howToPlayBtn.dataset.testid = 'btn-menu-how-to-play';
     howToPlayBtn.addEventListener('click', () => callbacks.onOpenHowToPlay());
 
-    helpBtnRow.append(settingsBtn, howToPlayBtn);
+    helpBtnRow.append(settingsBtn, statsBtn, howToPlayBtn);
     helpSec.appendChild(helpBtnRow);
     body.appendChild(helpSec);
 
@@ -349,10 +420,115 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
     updateSec.appendChild(checkBtn);
     body.appendChild(updateSec);
 
-    // Section 5: Statistics
-    const statsSec = el('div', 'dialog-section');
-    statsSec.appendChild(el('h3', undefined, i18n.t('menuSectionStats')));
+    // Section 5: Profile reset
+    const profileSec = el('div', 'dialog-section');
+    profileSec.appendChild(el('h3', undefined, i18n.t('menuSectionProfile')));
+    const delBtn = el('button', 'btn btn-danger', i18n.t('btnDeleteProfile'));
+    delBtn.type = 'button';
+    delBtn.dataset.testid = 'btn-delete-profile';
+    delBtn.addEventListener('click', () => callbacks.onRequestDeleteProfile());
+    profileSec.appendChild(delBtn);
+    body.appendChild(profileSec);
+
+    panel.appendChild(body);
+    return panel;
+  }
+
+  function buildStatsPanel(
+    stats: Record<string, LevelStats>,
+    extendedStats: ExtendedStats,
+    daily: DailyProgress,
+    currentLevel: number,
+  ): HTMLElement {
+    const agg = aggregateStats(stats, extendedStats);
+
+    const panel = el('div', 'dialog-panel');
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    panel.setAttribute('aria-labelledby', 'stats-dialog-title');
+    panel.dataset.testid = 'dialog-stats';
+
+    const header = el('div', 'dialog-header');
+    const title = el('h2', 'dialog-title', i18n.t('statsTitle'));
+    title.id = 'stats-dialog-title';
+
+    const headerActions = el('div', 'dialog-header-actions');
+    const backBtn = el('button', 'btn', i18n.t('btnBackToMenu'));
+    backBtn.type = 'button';
+    backBtn.dataset.testid = 'btn-stats-back';
+    backBtn.addEventListener('click', () => callbacks.onCloseStats(true));
+
+    const closeBtn = el('button', 'btn', i18n.t('btnClose'));
+    closeBtn.type = 'button';
+    closeBtn.dataset.testid = 'btn-stats-close';
+    closeBtn.addEventListener('click', () => callbacks.onCloseStats(false));
+
+    headerActions.append(backBtn, closeBtn);
+    header.append(title, headerActions);
+    panel.appendChild(header);
+
+    const body = el('div', 'dialog-body');
+
+    // Overview section
+    const overviewSec = el('div', 'dialog-section');
+    overviewSec.appendChild(el('h3', undefined, i18n.t('statsSectionOverview')));
+    const overviewGrid = el('div', 'stats-summary-grid');
+    const overviewItems: ReadonlyArray<readonly [string, string, string]> = [
+      [i18n.t('statsTotalPlayed'), String(agg.totalPlayed), 'stats-total-played'],
+      [i18n.t('statsTotalWon'), String(agg.totalWon), 'stats-total-won'],
+      [i18n.t('statsWinRate'), `${agg.winRatePercent}%`, 'stats-win-rate'],
+      [i18n.t('statsCurrentStreak'), String(agg.currentStreak), 'stats-current-streak'],
+      [i18n.t('statsBestStreak'), String(agg.bestStreak), 'stats-best-streak'],
+      [
+        i18n.t('statsAvgWinTime'),
+        agg.averageWinTimeMs === null ? '–' : formatDuration(agg.averageWinTimeMs),
+        'stats-avg-win-time',
+      ],
+      [
+        i18n.t('statsOverallBestTime'),
+        agg.overallBestTimeMs === null ? '–' : formatDuration(agg.overallBestTimeMs),
+        'stats-overall-best-time',
+      ],
+    ];
+    for (const [label, value, testId] of overviewItems) {
+      const card = el('div', 'summary-item');
+      const valEl = el('span', 'summary-value', value);
+      valEl.dataset.testid = testId;
+      card.append(el('span', 'summary-label', label), valEl);
+      overviewGrid.appendChild(card);
+    }
+    overviewSec.appendChild(overviewGrid);
+    body.appendChild(overviewSec);
+
+    // Daily Challenge stats section
+    const dailySec = el('div', 'dialog-section');
+    dailySec.appendChild(el('h3', undefined, i18n.t('statsSectionDaily')));
+    const dailyGrid = el('div', 'stats-summary-grid stats-summary-grid-daily');
+    const dailyItems: ReadonlyArray<readonly [string, string, string]> = [
+      [i18n.t('statsDailyCompleted'), String(daily.completedDates.length), 'stats-daily-completed'],
+      [i18n.t('statsDailyStreak'), String(daily.currentStreak), 'stats-daily-streak'],
+      [i18n.t('statsDailyBestStreak'), String(daily.bestStreak), 'stats-daily-best-streak'],
+      [
+        i18n.t('statsDailyBestTime'),
+        daily.bestTimeMs === null ? '–' : formatDuration(daily.bestTimeMs),
+        'stats-daily-best-time',
+      ],
+    ];
+    for (const [label, value, testId] of dailyItems) {
+      const card = el('div', 'summary-item');
+      const valEl = el('span', 'summary-value', value);
+      valEl.dataset.testid = testId;
+      card.append(el('span', 'summary-label', label), valEl);
+      dailyGrid.appendChild(card);
+    }
+    dailySec.appendChild(dailyGrid);
+    body.appendChild(dailySec);
+
+    // Per-level breakdown table
+    const levelSec = el('div', 'dialog-section');
+    levelSec.appendChild(el('h3', undefined, i18n.t('statsSectionPerLevel')));
     const table = el('table', 'stats-table');
+    table.dataset.testid = 'stats-level-table';
     const thead = el('thead');
     const headRow = el('tr');
     for (const label of [
@@ -367,33 +543,26 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
     table.appendChild(thead);
 
     const tbody = el('tbody');
-    for (const lvl of LEVELS) {
+    for (const rowData of agg.perLevel) {
       const row = el('tr');
-      if (lvl.level === game.level) {
+      if (rowData.level === currentLevel) {
         row.classList.add('current-level-row');
       }
-      const st = stats[String(lvl.level)] ?? { played: 0, won: 0, bestTimeMs: null };
-      row.appendChild(el('td', undefined, `${lvl.level} · ${i18n.levelName(lvl.level)}`));
-      row.appendChild(el('td', undefined, String(st.played)));
-      row.appendChild(el('td', undefined, String(st.won)));
+      row.appendChild(el('td', undefined, `${rowData.level} · ${i18n.levelName(rowData.level)}`));
+      row.appendChild(el('td', undefined, String(rowData.played)));
+      row.appendChild(el('td', undefined, String(rowData.won)));
       row.appendChild(
-        el('td', undefined, st.bestTimeMs === null ? '–' : formatDuration(st.bestTimeMs)),
+        el(
+          'td',
+          undefined,
+          rowData.bestTimeMs === null ? '–' : formatDuration(rowData.bestTimeMs),
+        ),
       );
       tbody.appendChild(row);
     }
     table.appendChild(tbody);
-    statsSec.appendChild(table);
-    body.appendChild(statsSec);
-
-    // Section 6: Profile reset
-    const profileSec = el('div', 'dialog-section');
-    profileSec.appendChild(el('h3', undefined, i18n.t('menuSectionProfile')));
-    const delBtn = el('button', 'btn btn-danger', i18n.t('btnDeleteProfile'));
-    delBtn.type = 'button';
-    delBtn.dataset.testid = 'btn-delete-profile';
-    delBtn.addEventListener('click', () => callbacks.onRequestDeleteProfile());
-    profileSec.appendChild(delBtn);
-    body.appendChild(profileSec);
+    levelSec.appendChild(table);
+    body.appendChild(levelSec);
 
     panel.appendChild(body);
     return panel;
@@ -427,33 +596,106 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
 
     const body = el('div', 'dialog-body');
 
+    const buildSelectRow = <T extends string>(
+      id: string,
+      testId: string,
+      labelText: string,
+      currentValue: T,
+      options: ReadonlyArray<readonly [T, string]>,
+      onChange: (value: T) => void,
+    ): HTMLElement => {
+      const row = el('div', 'setting-row');
+      const label = el('label', 'setting-label', labelText);
+      label.htmlFor = id;
+
+      const select = el('select', 'setting-select');
+      select.id = id;
+      select.dataset.testid = testId;
+      for (const [val, optLabel] of options) {
+        const opt = el('option', undefined, optLabel);
+        opt.value = val;
+        if (currentValue === val) opt.selected = true;
+        select.appendChild(opt);
+      }
+      select.addEventListener('change', () => {
+        onChange(select.value as T);
+      });
+
+      row.append(label, select);
+      return row;
+    };
+
     // Language section
     const langSec = el('div', 'dialog-section');
     langSec.appendChild(el('h3', undefined, i18n.t('settingsSectionLanguage')));
-    const langRow = el('div', 'setting-row');
-    const langLabel = el('label', 'setting-label', i18n.t('settingsLanguageLabel'));
-    langLabel.htmlFor = 'setting-language';
-
-    const langSelect = el('select', 'setting-select');
-    langSelect.id = 'setting-language';
-    langSelect.dataset.testid = 'setting-language';
-    for (const [val, label] of [
-      ['system', i18n.t('settingsOptionSystem')],
-      ['de', i18n.t('settingsLanguageDe')],
-      ['en', i18n.t('settingsLanguageEn')],
-    ] as const) {
-      const opt = el('option', undefined, label);
-      opt.value = val;
-      if (settings.language === val) opt.selected = true;
-      langSelect.appendChild(opt);
-    }
-    langSelect.addEventListener('change', () => {
-      callbacks.onUpdateSettings({ language: langSelect.value as LanguageSetting });
-    });
-
-    langRow.append(langLabel, langSelect);
-    langSec.appendChild(langRow);
+    langSec.appendChild(
+      buildSelectRow<LanguageSetting>(
+        'setting-language',
+        'setting-language',
+        i18n.t('settingsLanguageLabel'),
+        settings.language,
+        [
+          ['system', i18n.t('settingsOptionSystem')],
+          ['de', i18n.t('settingsLanguageDe')],
+          ['en', i18n.t('settingsLanguageEn')],
+        ],
+        (value) => callbacks.onUpdateSettings({ language: value }),
+      ),
+    );
     body.appendChild(langSec);
+
+    // Appearance section (Theme, Table Color, Card Back)
+    const appearanceSec = el('div', 'dialog-section');
+    appearanceSec.appendChild(el('h3', undefined, i18n.t('settingsSectionAppearance')));
+
+    appearanceSec.appendChild(
+      buildSelectRow<ThemeSetting>(
+        'setting-theme',
+        'setting-theme',
+        i18n.t('settingsThemeLabel'),
+        settings.theme,
+        [
+          ['system', i18n.t('settingsOptionSystem')],
+          ['dark', i18n.t('settingsThemeDark')],
+          ['light', i18n.t('settingsThemeLight')],
+        ],
+        (value) => callbacks.onUpdateSettings({ theme: value }),
+      ),
+    );
+
+    appearanceSec.appendChild(
+      buildSelectRow<TableColorSetting>(
+        'setting-table-color',
+        'setting-table-color',
+        i18n.t('settingsTableColorLabel'),
+        settings.tableColor,
+        [
+          ['classic-green', i18n.t('settingsTableClassicGreen')],
+          ['royal-blue', i18n.t('settingsTableRoyalBlue')],
+          ['burgundy', i18n.t('settingsTableBurgundy')],
+          ['slate', i18n.t('settingsTableSlate')],
+        ],
+        (value) => callbacks.onUpdateSettings({ tableColor: value }),
+      ),
+    );
+
+    appearanceSec.appendChild(
+      buildSelectRow<CardBackSetting>(
+        'setting-card-back',
+        'setting-card-back',
+        i18n.t('settingsCardBackLabel'),
+        settings.cardBack,
+        [
+          ['blue', i18n.t('settingsCardBackBlue')],
+          ['red', i18n.t('settingsCardBackRed')],
+          ['emerald', i18n.t('settingsCardBackEmerald')],
+          ['gold', i18n.t('settingsCardBackGold')],
+        ],
+        (value) => callbacks.onUpdateSettings({ cardBack: value }),
+      ),
+    );
+
+    body.appendChild(appearanceSec);
 
     const buildToggleRow = (
       id: string,
@@ -542,29 +784,20 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
     // Animations section
     const animSec = el('div', 'dialog-section');
     animSec.appendChild(el('h3', undefined, i18n.t('settingsSectionMotion')));
-    const animRow = el('div', 'setting-row');
-    const animLabel = el('label', 'setting-label', i18n.t('settingsAnimationsLabel'));
-    animLabel.htmlFor = 'setting-animations';
-
-    const animSelect = el('select', 'setting-select');
-    animSelect.id = 'setting-animations';
-    animSelect.dataset.testid = 'setting-animations';
-    for (const [val, label] of [
-      ['system', i18n.t('settingsOptionSystem')],
-      ['reduced', i18n.t('settingsAnimationsReduced')],
-      ['full', i18n.t('settingsAnimationsFull')],
-    ] as const) {
-      const opt = el('option', undefined, label);
-      opt.value = val;
-      if (settings.animations === val) opt.selected = true;
-      animSelect.appendChild(opt);
-    }
-    animSelect.addEventListener('change', () => {
-      callbacks.onUpdateSettings({ animations: animSelect.value as AnimationSetting });
-    });
-
-    animRow.append(animLabel, animSelect);
-    animSec.appendChild(animRow);
+    animSec.appendChild(
+      buildSelectRow<AnimationSetting>(
+        'setting-animations',
+        'setting-animations',
+        i18n.t('settingsAnimationsLabel'),
+        settings.animations,
+        [
+          ['system', i18n.t('settingsOptionSystem')],
+          ['reduced', i18n.t('settingsAnimationsReduced')],
+          ['full', i18n.t('settingsAnimationsFull')],
+        ],
+        (value) => callbacks.onUpdateSettings({ animations: value }),
+      ),
+    );
     body.appendChild(animSec);
 
     // Gameplay comfort section
@@ -741,18 +974,18 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
       return activeDialog;
     },
 
-    openMenu(game, stats, installState, updateState) {
-      const panel = buildMenuPanel(game, stats, installState, updateState);
+    openMenu(game, dailyInfo, installState, updateState) {
+      const panel = buildMenuPanel(game, dailyInfo, installState, updateState);
       showPanel('menu', panel, '[data-testid="btn-menu-close"]');
     },
 
-    refreshMenu(game, stats, installState, updateState) {
+    refreshMenu(game, dailyInfo, installState, updateState) {
       if (activeDialog !== 'menu') return;
       const prevTestId =
         document.activeElement instanceof HTMLElement
           ? document.activeElement.dataset.testid
           : undefined;
-      const panel = buildMenuPanel(game, stats, installState, updateState);
+      const panel = buildMenuPanel(game, dailyInfo, installState, updateState);
       backdrop.innerHTML = '';
       backdrop.appendChild(panel);
       if (prevTestId) {
@@ -772,6 +1005,25 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
           ? document.activeElement.dataset.testid
           : undefined;
       const panel = buildSettingsPanel(settings);
+      backdrop.innerHTML = '';
+      backdrop.appendChild(panel);
+      if (prevTestId) {
+        panel.querySelector<HTMLElement>(`[data-testid="${prevTestId}"]`)?.focus();
+      }
+    },
+
+    openStats(stats, extendedStats, daily, currentLevel) {
+      const panel = buildStatsPanel(stats, extendedStats, daily, currentLevel);
+      showPanel('stats', panel, '[data-testid="btn-stats-back"]');
+    },
+
+    refreshStats(stats, extendedStats, daily, currentLevel) {
+      if (activeDialog !== 'stats') return;
+      const prevTestId =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement.dataset.testid
+          : undefined;
+      const panel = buildStatsPanel(stats, extendedStats, daily, currentLevel);
       backdrop.innerHTML = '';
       backdrop.appendChild(panel);
       if (prevTestId) {
@@ -828,7 +1080,7 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
       showPanel('confirm-restart', panel, '[data-testid="btn-cancel-restart"]');
     },
 
-    openConfirmGiveUp() {
+    openConfirmGiveUp(isDaily = false) {
       const panel = el('div', 'dialog-panel');
       panel.setAttribute('role', 'dialog');
       panel.setAttribute('aria-modal', 'true');
@@ -841,7 +1093,11 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
       header.appendChild(title);
       panel.appendChild(header);
 
-      const body = el('div', 'dialog-body', i18n.t('confirmGiveUpBody'));
+      const body = el(
+        'div',
+        'dialog-body',
+        isDaily ? i18n.t('confirmGiveUpDailyBody') : i18n.t('confirmGiveUpBody'),
+      );
       panel.appendChild(body);
 
       const actions = el('div', 'dialog-actions');
@@ -1050,6 +1306,55 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
       );
     },
 
+    openDailyWon(game, dateKey, daily) {
+      const panel = el('div', 'dialog-panel');
+      panel.setAttribute('role', 'dialog');
+      panel.setAttribute('aria-modal', 'true');
+      panel.setAttribute('aria-labelledby', 'won-dialog-title');
+      panel.dataset.testid = 'dialog-won';
+      panel.dataset.daily = 'true';
+
+      const header = el('div', 'dialog-header');
+      const title = el('h2', 'dialog-title', i18n.t('dailyWonTitle'));
+      title.id = 'won-dialog-title';
+      header.appendChild(title);
+      panel.appendChild(header);
+
+      const body = el('div', 'dialog-body');
+      body.appendChild(el('p', undefined, i18n.t('dailyWonBody', { date: dateKey })));
+
+      const summary = el('div', 'summary-grid');
+      for (const [label, value] of [
+        [i18n.t('summaryDate'), dateKey],
+        [i18n.t('summaryTime'), formatDuration(game.elapsedMs)],
+        [i18n.t('summaryMoves'), String(game.moves)],
+        [i18n.t('summaryDailyStreak'), String(daily.currentStreak)],
+        [i18n.t('summaryDailyBestStreak'), String(daily.bestStreak)],
+      ] as const) {
+        const item = el('div', 'summary-item');
+        item.append(el('span', 'summary-label', label), el('span', 'summary-value', value));
+        summary.appendChild(item);
+      }
+      body.appendChild(summary);
+      panel.appendChild(body);
+
+      const actions = el('div', 'dialog-actions-end');
+      const backBtn = el('button', 'btn btn-primary', i18n.t('btnBackToCampaign'));
+      backBtn.type = 'button';
+      backBtn.dataset.testid = 'btn-back-to-campaign';
+      backBtn.addEventListener('click', () => callbacks.onBackToCampaign());
+      actions.appendChild(backBtn);
+
+      const retryBtn = el('button', 'btn', i18n.t('btnRetryDaily'));
+      retryBtn.type = 'button';
+      retryBtn.dataset.testid = 'btn-retry-daily';
+      retryBtn.addEventListener('click', () => callbacks.onRetryDaily());
+      actions.appendChild(retryBtn);
+
+      panel.appendChild(actions);
+      showPanel('won', panel, '[data-testid="btn-back-to-campaign"]');
+    },
+
     openLost(game) {
       const canStepDown = game.level > 1;
       const panel = el('div', 'dialog-panel');
@@ -1103,6 +1408,53 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
       showPanel('lost', panel, '[data-testid="btn-retry-level"]');
     },
 
+    openDailyLost(game, dateKey) {
+      const panel = el('div', 'dialog-panel');
+      panel.setAttribute('role', 'dialog');
+      panel.setAttribute('aria-modal', 'true');
+      panel.setAttribute('aria-labelledby', 'lost-dialog-title');
+      panel.dataset.testid = 'dialog-lost';
+      panel.dataset.daily = 'true';
+
+      const header = el('div', 'dialog-header');
+      const title = el('h2', 'dialog-title', i18n.t('dailyLostTitle'));
+      title.id = 'lost-dialog-title';
+      header.appendChild(title);
+      panel.appendChild(header);
+
+      const body = el('div', 'dialog-body');
+      body.appendChild(el('p', undefined, i18n.t('dailyLostBody', { date: dateKey })));
+
+      const summary = el('div', 'summary-grid');
+      for (const [label, value] of [
+        [i18n.t('summaryDate'), dateKey],
+        [i18n.t('summaryTime'), formatDuration(game.elapsedMs)],
+        [i18n.t('summaryMoves'), String(game.moves)],
+      ] as const) {
+        const item = el('div', 'summary-item');
+        item.append(el('span', 'summary-label', label), el('span', 'summary-value', value));
+        summary.appendChild(item);
+      }
+      body.appendChild(summary);
+      panel.appendChild(body);
+
+      const actions = el('div', 'dialog-actions-end');
+      const retryBtn = el('button', 'btn btn-primary', i18n.t('btnRetryDaily'));
+      retryBtn.type = 'button';
+      retryBtn.dataset.testid = 'btn-retry-daily';
+      retryBtn.addEventListener('click', () => callbacks.onRetryDaily());
+      actions.appendChild(retryBtn);
+
+      const backBtn = el('button', 'btn', i18n.t('btnBackToCampaign'));
+      backBtn.type = 'button';
+      backBtn.dataset.testid = 'btn-back-to-campaign';
+      backBtn.addEventListener('click', () => callbacks.onBackToCampaign());
+      actions.appendChild(backBtn);
+
+      panel.appendChild(actions);
+      showPanel('lost', panel, '[data-testid="btn-retry-daily"]');
+    },
+
     closeAll() {
       activeDialog = null;
       backdrop.hidden = true;
@@ -1121,6 +1473,8 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
         callbacks.onCloseMenu();
       } else if (activeDialog === 'settings') {
         callbacks.onCloseSettings(false);
+      } else if (activeDialog === 'stats') {
+        callbacks.onCloseStats(false);
       } else if (activeDialog === 'how-to-play') {
         callbacks.onCloseHowToPlay(howToPlayFromMenu);
       } else if (activeDialog === 'confirm-restart') {

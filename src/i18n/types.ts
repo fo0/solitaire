@@ -8,6 +8,7 @@ export interface Messages {
 
   // Topbar / HUD
   hudLevel: string;
+  hudDaily: string;
   hudMoveSingular: string;
   hudMovePlural: string;
   hudPasses: string;
@@ -71,9 +72,15 @@ export interface Messages {
   menuSectionGame: string;
   btnRestartGame: string;
   btnGiveUp: string;
+  btnMenuDaily: string;
+  btnBackToCampaign: string;
+  menuDailyHint: string;
+  menuDailyDoneHint: string;
+  menuDailyActiveHint: string;
   menuSectionHelpSettings: string;
   btnSettings: string;
   btnHowToPlay: string;
+  btnOpenStats: string;
   menuSectionInstall: string;
   installAddressBarHint: string;
   menuSectionUpdates: string;
@@ -86,6 +93,21 @@ export interface Messages {
   btnApplyUpdate: string;
   btnCheckUpdates: string;
   menuSectionStats: string;
+  statsTitle: string;
+  statsSectionOverview: string;
+  statsSectionDaily: string;
+  statsSectionPerLevel: string;
+  statsTotalPlayed: string;
+  statsTotalWon: string;
+  statsWinRate: string;
+  statsCurrentStreak: string;
+  statsBestStreak: string;
+  statsAvgWinTime: string;
+  statsOverallBestTime: string;
+  statsDailyCompleted: string;
+  statsDailyStreak: string;
+  statsDailyBestStreak: string;
+  statsDailyBestTime: string;
   statsColLevel: string;
   statsColPlayed: string;
   statsColWon: string;
@@ -100,6 +122,20 @@ export interface Messages {
   settingsOptionSystem: string;
   settingsLanguageDe: string;
   settingsLanguageEn: string;
+  settingsSectionAppearance: string;
+  settingsThemeLabel: string;
+  settingsThemeDark: string;
+  settingsThemeLight: string;
+  settingsTableColorLabel: string;
+  settingsTableClassicGreen: string;
+  settingsTableRoyalBlue: string;
+  settingsTableBurgundy: string;
+  settingsTableSlate: string;
+  settingsCardBackLabel: string;
+  settingsCardBackBlue: string;
+  settingsCardBackRed: string;
+  settingsCardBackEmerald: string;
+  settingsCardBackGold: string;
   settingsSectionAudio: string;
   settingsSoundLabel: string;
   settingsSoundOn: string;
@@ -151,6 +187,7 @@ export interface Messages {
   // Confirmations
   confirmGiveUpTitle: string;
   confirmGiveUpBody: string;
+  confirmGiveUpDailyBody: string;
   btnCancel: string;
   btnConfirmGiveUp: string;
 
@@ -185,6 +222,14 @@ export interface Messages {
   lostTitle: string;
   lostBody: string;
   btnPreviousLevel: string;
+  dailyWonTitle: string;
+  dailyWonBody: string;
+  summaryDate: string;
+  summaryDailyStreak: string;
+  summaryDailyBestStreak: string;
+  dailyLostTitle: string;
+  dailyLostBody: string;
+  btnRetryDaily: string;
 
   // Toasts
   toastBrokenSave: string;
@@ -214,4 +259,6 @@ export interface Messages {
   srLost: string;
   srPaused: string;
   srResumed: string;
+  srDailyStarted: string;
+  srReturnedToCampaign: string;
 }

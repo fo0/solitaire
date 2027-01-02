@@ -1,5 +1,17 @@
+import {
+  computeDailyStreaks,
+  createEmptyDailyProgress,
+  isValidDateKey,
+  type DailyProgress,
+} from '../game/daily';
 import { getLevel, LEVELS, MAX_LEVEL, pickNextSeed } from '../game/levels';
 import { cloneGameState, createGame } from '../game/rules';
+import {
+  createEmptyExtendedStats,
+  recordCampaignLoss,
+  type ExtendedStats,
+  type LevelStats,
+} from '../game/stats';
 import {
   getRank,
   getSuit,
@@ -9,17 +21,19 @@ import {
   type UndoSnapshot,
 } from '../game/types';
 import type { LanguageSetting } from '../i18n';
-import type { LevelStats } from '../ui/dialogs';
 
 export const SOLITAIRE_PREFIX = 'solitaire:';
 export const SAVE_KEY = 'solitaire:save';
 export const BROKEN_SAVE_KEY = 'solitaire:save-broken';
 export const UPDATED_FROM_KEY = 'solitaire:updated-from';
-export const CURRENT_SCHEMA = 1;
+export const CURRENT_SCHEMA = 2;
 
 const MAX_BACKUP_BYTES = 5 * 1024 * 1024;
 
 export type AnimationSetting = 'system' | 'reduced' | 'full';
+export type ThemeSetting = 'system' | 'dark' | 'light';
+export type TableColorSetting = 'classic-green' | 'royal-blue' | 'burgundy' | 'slate';
+export type CardBackSetting = 'blue' | 'red' | 'emerald' | 'gold';
 
 export interface AppSettings {
   language: LanguageSetting;
@@ -30,6 +44,9 @@ export interface AppSettings {
   tapToMove: boolean;
   autoFoundation: boolean;
   leftHanded: boolean;
+  theme: ThemeSetting;
+  tableColor: TableColorSetting;
+  cardBack: CardBackSetting;
 }
 
 export const DEFAULT_SETTINGS: Readonly<AppSettings> = {
@@ -41,6 +58,9 @@ export const DEFAULT_SETTINGS: Readonly<AppSettings> = {
   tapToMove: true,
   autoFoundation: false,
   leftHanded: false,
+  theme: 'system',
+  tableColor: 'classic-green',
+  cardBack: 'blue',
 };
 
 export interface ProfileSettings {
@@ -53,6 +73,9 @@ export interface SaveProfile {
   highestLevel: number;
   playedSeeds: Record<string, number[]>;
   stats: Record<string, LevelStats>;
+  extendedStats: ExtendedStats;
+  daily: DailyProgress;
+  savedCampaignGame: GameState | null;
   settings: ProfileSettings;
   game: GameState;
 }
@@ -95,6 +118,23 @@ function isAnimationSetting(value: unknown): value is AnimationSetting {
   return value === 'system' || value === 'reduced' || value === 'full';
 }
 
+function isThemeSetting(value: unknown): value is ThemeSetting {
+  return value === 'system' || value === 'dark' || value === 'light';
+}
+
+function isTableColorSetting(value: unknown): value is TableColorSetting {
+  return (
+    value === 'classic-green' ||
+    value === 'royal-blue' ||
+    value === 'burgundy' ||
+    value === 'slate'
+  );
+}
+
+function isCardBackSetting(value: unknown): value is CardBackSetting {
+  return value === 'blue' || value === 'red' || value === 'emerald' || value === 'gold';
+}
+
 export function readSettings(raw: ProfileSettings | undefined | null): AppSettings {
   const source = raw ?? {};
   const language: LanguageSetting = isLanguageSetting(source.language)
@@ -119,6 +159,15 @@ export function readSettings(raw: ProfileSettings | undefined | null): AppSettin
       : DEFAULT_SETTINGS.autoFoundation;
   const leftHanded: boolean =
     typeof source.leftHanded === 'boolean' ? source.leftHanded : DEFAULT_SETTINGS.leftHanded;
+  const theme: ThemeSetting = isThemeSetting(source.theme)
+    ? source.theme
+    : DEFAULT_SETTINGS.theme;
+  const tableColor: TableColorSetting = isTableColorSetting(source.tableColor)
+    ? source.tableColor
+    : DEFAULT_SETTINGS.tableColor;
+  const cardBack: CardBackSetting = isCardBackSetting(source.cardBack)
+    ? source.cardBack
+    : DEFAULT_SETTINGS.cardBack;
 
   return {
     language,
@@ -129,6 +178,9 @@ export function readSettings(raw: ProfileSettings | undefined | null): AppSettin
     tapToMove,
     autoFoundation,
     leftHanded,
+    theme,
+    tableColor,
+    cardBack,
   };
 }
 
@@ -150,6 +202,9 @@ export function applySettingsPatch(
     tapToMove: merged.tapToMove,
     autoFoundation: merged.autoFoundation,
     leftHanded: merged.leftHanded,
+    theme: merged.theme,
+    tableColor: merged.tableColor,
+    cardBack: merged.cardBack,
   };
   return merged;
 }
@@ -161,6 +216,13 @@ export function hasProfileProgress(profile: SaveProfile): boolean {
     profile.game.elapsedMs > 0 ||
     profile.game.status !== 'playing' ||
     profile.game.history.length > 0
+  ) {
+    return true;
+  }
+  if (
+    profile.daily.completedDates.length > 0 ||
+    profile.daily.activeDateKey !== null ||
+    profile.savedCampaignGame !== null
   ) {
     return true;
   }
@@ -189,17 +251,20 @@ export function restartSameDeal(profile: SaveProfile): {
   countedLoss: boolean;
 } {
   const currentGame = profile.game;
+  const isDailyMode = profile.daily.activeDateKey !== null;
   const nextStats: Record<string, LevelStats> = {};
   for (const [k, v] of Object.entries(profile.stats)) {
     nextStats[k] = { played: v.played, won: v.won, bestTimeMs: v.bestTimeMs };
   }
+  let nextExtended: ExtendedStats = { ...profile.extendedStats };
 
   let countedLoss = false;
-  if (currentGame.moves > 0 && !currentGame.countedInStats) {
+  if (!isDailyMode && currentGame.moves > 0 && !currentGame.countedInStats) {
     const key = String(currentGame.level);
     const entry = nextStats[key] ?? { played: 0, won: 0, bestTimeMs: null };
     entry.played += 1;
     nextStats[key] = entry;
+    nextExtended = recordCampaignLoss(nextExtended);
     countedLoss = true;
   }
 
@@ -208,6 +273,7 @@ export function restartSameDeal(profile: SaveProfile): {
     profile: {
       ...profile,
       stats: nextStats,
+      extendedStats: nextExtended,
       game: freshGame,
     },
     countedLoss,
@@ -228,6 +294,12 @@ export function serializeBackup(profile: SaveProfile): string {
     highestLevel: profile.highestLevel,
     playedSeeds: profile.playedSeeds,
     stats: profile.stats,
+    extendedStats: { ...profile.extendedStats },
+    daily: {
+      ...profile.daily,
+      completedDates: [...profile.daily.completedDates],
+    },
+    savedCampaignGame: profile.savedCampaignGame ? cloneGameState(profile.savedCampaignGame) : null,
     settings: profile.settings,
     game: cloneGameState(profile.game),
   };
@@ -368,6 +440,9 @@ export function createFreshProfile(randomFn: () => number = Math.random): SavePr
     highestLevel: 1,
     playedSeeds,
     stats: createEmptyStats(),
+    extendedStats: createEmptyExtendedStats(),
+    daily: createEmptyDailyProgress(),
+    savedCampaignGame: null,
     settings: {},
     game: createGame(1, picked.seed),
   };
@@ -392,6 +467,45 @@ function normalizeStats(raw: unknown): Record<string, LevelStats> {
     }
   }
   return base;
+}
+
+function normalizeExtendedStats(raw: unknown): ExtendedStats {
+  if (!isRecord(raw)) return createEmptyExtendedStats();
+  const currentStreak = isNonNegativeInt(raw.currentStreak) ? raw.currentStreak : 0;
+  const rawBestStreak = isNonNegativeInt(raw.bestStreak) ? raw.bestStreak : 0;
+  const bestStreak = Math.max(rawBestStreak, currentStreak);
+  const timedWins = isNonNegativeInt(raw.timedWins) ? raw.timedWins : 0;
+  const totalWinTimeMs =
+    timedWins > 0 &&
+    typeof raw.totalWinTimeMs === 'number' &&
+    Number.isFinite(raw.totalWinTimeMs) &&
+    raw.totalWinTimeMs >= 0
+      ? Math.floor(raw.totalWinTimeMs)
+      : 0;
+  return { currentStreak, bestStreak, totalWinTimeMs, timedWins };
+}
+
+function normalizeDailyProgress(raw: unknown): DailyProgress {
+  if (!isRecord(raw)) return createEmptyDailyProgress();
+  const rawDates = Array.isArray(raw.completedDates)
+    ? raw.completedDates.filter((item): item is string => typeof item === 'string')
+    : [];
+  const computed = computeDailyStreaks(rawDates);
+  const storedBestStreak = isNonNegativeInt(raw.bestStreak) ? raw.bestStreak : 0;
+  const bestTimeMs =
+    typeof raw.bestTimeMs === 'number' &&
+    Number.isFinite(raw.bestTimeMs) &&
+    raw.bestTimeMs >= 0
+      ? Math.floor(raw.bestTimeMs)
+      : null;
+  const activeDateKey = isValidDateKey(raw.activeDateKey) ? raw.activeDateKey : null;
+  return {
+    completedDates: computed.completedDates,
+    currentStreak: computed.currentStreak,
+    bestStreak: Math.max(storedBestStreak, computed.bestStreak),
+    bestTimeMs,
+    activeDateKey,
+  };
 }
 
 function normalizePlayedSeeds(raw: unknown): Record<string, number[]> {
@@ -460,6 +574,15 @@ function normalizeSettings(raw: unknown): ProfileSettings {
   }
   if ('leftHanded' in result && typeof result.leftHanded !== 'boolean') {
     result.leftHanded = DEFAULT_SETTINGS.leftHanded;
+  }
+  if ('theme' in result && !isThemeSetting(result.theme)) {
+    result.theme = DEFAULT_SETTINGS.theme;
+  }
+  if ('tableColor' in result && !isTableColorSetting(result.tableColor)) {
+    result.tableColor = DEFAULT_SETTINGS.tableColor;
+  }
+  if ('cardBack' in result && !isCardBackSetting(result.cardBack)) {
+    result.cardBack = DEFAULT_SETTINGS.cardBack;
   }
   return result;
 }
@@ -534,7 +657,7 @@ function parseGame(raw: unknown): GameState | null {
 }
 
 /**
- * Validates and losslessly migrates older schema versions to CURRENT_SCHEMA.
+ * Validates and losslessly migrates older schema versions (v0, v1) to CURRENT_SCHEMA (v2).
  * Returns null if the data is corrupted or incompatible.
  */
 export function validateAndMigrateProfile(raw: unknown): SaveProfile | null {
@@ -550,8 +673,8 @@ export function validateAndMigrateProfile(raw: unknown): SaveProfile | null {
     return null;
   }
 
-  // Migrate schema 0 -> 1 losslessly by filling optional fields that were added in schema 1
-  const migrated: Record<string, unknown> =
+  // Step 1: v0 -> v1 (fill fields introduced in schema 1)
+  let migrated: Record<string, unknown> =
     rawSchema === 0
       ? {
           ...raw,
@@ -559,18 +682,40 @@ export function validateAndMigrateProfile(raw: unknown): SaveProfile | null {
           playedSeeds: raw.playedSeeds ?? {},
           settings: raw.settings ?? {},
         }
-      : raw;
+      : { ...raw };
+
+  // Step 2: v1 -> v2 (fill fields introduced in schema 2)
+  if ((migrated.schema as number) === 1) {
+    migrated = {
+      ...migrated,
+      schema: 2,
+      extendedStats: migrated.extendedStats ?? createEmptyExtendedStats(),
+      daily: migrated.daily ?? createEmptyDailyProgress(),
+      savedCampaignGame: migrated.savedCampaignGame ?? null,
+    };
+  }
 
   const game = parseGame(migrated.game);
   if (!game) return null;
 
+  const daily = normalizeDailyProgress(migrated.daily);
+  const isDailyMode = daily.activeDateKey !== null;
+
+  // Validate savedCampaignGame with the same 52-card check; sanitize invalid values to null
+  const parsedSavedCampaign =
+    migrated.savedCampaignGame !== null && migrated.savedCampaignGame !== undefined
+      ? parseGame(migrated.savedCampaignGame)
+      : null;
+  const savedCampaignGame = isDailyMode ? parsedSavedCampaign : null;
+
+  const fallbackCampaignLevel = isDailyMode ? (savedCampaignGame?.level ?? 1) : game.level;
   const currentLevel =
     typeof migrated.currentLevel === 'number' &&
     Number.isInteger(migrated.currentLevel) &&
     migrated.currentLevel >= 1 &&
     migrated.currentLevel <= MAX_LEVEL
       ? migrated.currentLevel
-      : game.level;
+      : fallbackCampaignLevel;
 
   const highestRaw =
     typeof migrated.highestLevel === 'number' &&
@@ -580,16 +725,26 @@ export function validateAndMigrateProfile(raw: unknown): SaveProfile | null {
       ? migrated.highestLevel
       : currentLevel;
 
-  const highestLevel = Math.max(highestRaw, currentLevel, game.level);
+  const highestLevel = isDailyMode
+    ? Math.max(highestRaw, currentLevel, savedCampaignGame?.level ?? currentLevel)
+    : Math.max(highestRaw, currentLevel, game.level);
+
   const stats = normalizeStats(migrated.stats);
+  const extendedStats = normalizeExtendedStats(migrated.extendedStats);
   const playedSeeds = normalizePlayedSeeds(migrated.playedSeeds);
   const settings = normalizeSettings(migrated.settings);
 
-  // Ensure current seed is recorded if valid for its level
-  const lvlDef = getLevel(game.level);
-  const levelKey = String(game.level);
-  if (lvlDef.seeds.includes(game.seed) && !playedSeeds[levelKey]!.includes(game.seed)) {
-    playedSeeds[levelKey]!.push(game.seed);
+  // Ensure current campaign seed is recorded if valid for its level (never pollute with Daily deal)
+  const campaignGame = isDailyMode ? savedCampaignGame : game;
+  if (campaignGame) {
+    const lvlDef = getLevel(campaignGame.level);
+    const levelKey = String(campaignGame.level);
+    if (
+      lvlDef.seeds.includes(campaignGame.seed) &&
+      !playedSeeds[levelKey]!.includes(campaignGame.seed)
+    ) {
+      playedSeeds[levelKey]!.push(campaignGame.seed);
+    }
   }
 
   const profile: SaveProfile = {
@@ -598,6 +753,9 @@ export function validateAndMigrateProfile(raw: unknown): SaveProfile | null {
     highestLevel,
     playedSeeds,
     stats,
+    extendedStats,
+    daily,
+    savedCampaignGame,
     settings,
     game,
   };
@@ -617,6 +775,12 @@ export function saveProfile(profile: SaveProfile, storage: StorageLike = window.
     highestLevel: profile.highestLevel,
     playedSeeds: profile.playedSeeds,
     stats: profile.stats,
+    extendedStats: { ...profile.extendedStats },
+    daily: {
+      ...profile.daily,
+      completedDates: [...profile.daily.completedDates],
+    },
+    savedCampaignGame: profile.savedCampaignGame ? cloneGameState(profile.savedCampaignGame) : null,
     settings: profile.settings,
     game: cloneGameState(profile.game),
   };

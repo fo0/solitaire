@@ -14,5 +14,10 @@
     "Tastenkürzel für Zurück (Z / Strg+Z), Tipp (H), Pause (P), Ziehen (D / Leertaste), Fertig legen (A) und Menü (M) inklusive Übersicht in der Spielanleitung",
     "Spielkomfort in den Einstellungen: Antippen zum Ablegen (standardmäßig aktiv), sichere Karten automatisch ablegen und Linkshänder-Layout",
     "Verbessertes Drag & Drop mit sanftem Abheben, großzügigeren Zielbereichen und Ablegen auf beliebigen Ablagefeldern"
+  ],
+  "1.3.0": [
+    "Darstellung in den Einstellungen: Farbschema (System, Dunkel, Hell), vier Tischfarben (Klassisches Grün, Königsblau, Burgunderrot, Schiefergrau) und vier Kartenrückseiten (Blau, Rot, Smaragd, Gold)",
+    "Erweiterte Statistik im eigenen Dialog mit Gesamtübersicht, Siegrate, Siegesserien, durchschnittlicher Siegzeit, Gesamtbestzeit und Stufenübersicht",
+    "Tagesherausforderung mit eigener Serie und täglich deterministisch gewinnbarem Startwert — getrennt vom normalen Stufenfortschritt, der beim Wechsel verlustfrei erhalten bleibt"
   ]
 }

@@ -1,11 +1,13 @@
 import './styles/main.css';
 import { createSoundController } from './audio/sound';
 import { findNextSafeFoundationMove } from './game/autoMove';
+import { createDailyGame, formatLocalDateKey, recordDailyCompletion } from './game/daily';
 import { MAX_LEVEL, pickNextSeed } from './game/levels';
 import {
   applyUndo,
   canAutoComplete,
   canDrawStock,
+  cloneGameState,
   createGame,
   drawOrRecycleStock,
   giveUp,
@@ -16,6 +18,7 @@ import {
   nextAutoCompleteMove,
 } from './game/rules';
 import { findHint } from './game/solver';
+import { recordCampaignLoss, recordCampaignWin } from './game/stats';
 import { getRank, getSuit, type GameState, type HintMove } from './game/types';
 import { createI18n, resolveLocale } from './i18n';
 import { createInstallController } from './pwa/install';
@@ -35,15 +38,23 @@ import {
   type AnimationSetting,
   type AppSettings,
   type SaveProfile,
+  type ThemeSetting,
 } from './storage/save';
 import { createBoardView } from './ui/board';
-import { createDialogManager, type ImportPreviewInfo } from './ui/dialogs';
+import { createDialogManager, type ImportPreviewInfo, type MenuDailyInfo } from './ui/dialogs';
 import { formatDuration } from './ui/format';
 
 function isReducedMotionActive(setting: AnimationSetting): boolean {
   if (setting === 'reduced') return true;
   if (setting === 'full') return false;
   return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+}
+
+function resolveEffectiveTheme(setting: ThemeSetting): 'dark' | 'light' {
+  if (setting === 'dark' || setting === 'light') return setting;
+  if (window.matchMedia?.('(prefers-color-scheme: dark)').matches) return 'dark';
+  if (window.matchMedia?.('(prefers-color-scheme: light)').matches) return 'light';
+  return 'dark';
 }
 
 function getTotalPlayed(profile: SaveProfile): number {
@@ -106,6 +117,9 @@ function bootstrap(): void {
     i18n.setLocale(resolved);
     document.documentElement.lang = resolved;
     document.documentElement.dataset.animations = settings.animations;
+    document.documentElement.dataset.theme = resolveEffectiveTheme(settings.theme);
+    document.documentElement.dataset.table = settings.tableColor;
+    document.documentElement.dataset.cardBack = settings.cardBack;
     const metaDesc = document.querySelector<HTMLMetaElement>('meta[name="description"]');
     if (metaDesc) {
       metaDesc.content = i18n.t('appDescription');
@@ -114,6 +128,13 @@ function bootstrap(): void {
   }
 
   applyDocumentSettings();
+
+  const darkSchemeMedia = window.matchMedia?.('(prefers-color-scheme: dark)');
+  darkSchemeMedia?.addEventListener?.('change', () => {
+    if (settings.theme === 'system') {
+      document.documentElement.dataset.theme = resolveEffectiveTheme('system');
+    }
+  });
 
   // Shell DOM
   const shell = document.createElement('div');
@@ -214,10 +235,37 @@ function bootstrap(): void {
     }
   }
 
+  function isDailyMode(): boolean {
+    return profile.daily.activeDateKey !== null;
+  }
+
+  function getMenuDailyInfo(): MenuDailyInfo {
+    const todayDateKey = formatLocalDateKey(new Date());
+    return {
+      todayDateKey,
+      activeDateKey: profile.daily.activeDateKey,
+      completedToday: profile.daily.completedDates.includes(todayDateKey),
+      currentStreak: profile.daily.currentStreak,
+    };
+  }
+
   function recordStatsIfFinished(): void {
     const game = profile.game;
     if (game.countedInStats) return;
     if (game.status !== 'won' && game.status !== 'lost') return;
+
+    if (profile.daily.activeDateKey !== null) {
+      if (game.status === 'won') {
+        profile.daily = recordDailyCompletion(
+          profile.daily,
+          profile.daily.activeDateKey,
+          game.elapsedMs,
+        );
+      }
+      game.countedInStats = true;
+      return;
+    }
+
     const key = String(game.level);
     const entry = profile.stats[key] ?? { played: 0, won: 0, bestTimeMs: null };
     entry.played += 1;
@@ -226,6 +274,9 @@ function bootstrap(): void {
       entry.bestTimeMs =
         entry.bestTimeMs === null ? game.elapsedMs : Math.min(entry.bestTimeMs, game.elapsedMs);
       profile.highestLevel = Math.max(profile.highestLevel, Math.min(MAX_LEVEL, game.level + 1));
+      profile.extendedStats = recordCampaignWin(profile.extendedStats, game.elapsedMs);
+    } else {
+      profile.extendedStats = recordCampaignLoss(profile.extendedStats);
     }
     profile.stats[key] = entry;
     game.countedInStats = true;
@@ -373,6 +424,8 @@ function bootstrap(): void {
     stopAutoComplete();
     stopAutoFoundation();
     paused = false;
+    profile.daily.activeDateKey = null;
+    profile.savedCampaignGame = null;
     const clamped = Math.max(1, Math.min(MAX_LEVEL, levelNumber));
     profile.currentLevel = clamped;
     profile.highestLevel = Math.max(profile.highestLevel, clamped);
@@ -388,6 +441,68 @@ function bootstrap(): void {
     saveProfile(profile);
     renderAll();
     syncStatusDialogs();
+  }
+
+  function startDailyChallenge(): void {
+    stopAutoComplete();
+    stopAutoFoundation();
+    flushElapsedTime();
+    paused = false;
+    if (!isDailyMode()) {
+      profile.savedCampaignGame = cloneGameState(profile.game);
+    }
+    const todayDateKey = formatLocalDateKey(new Date());
+    profile.daily.activeDateKey = todayDateKey;
+    profile.game = createDailyGame(todayDateKey);
+    activeHint = null;
+    timerAnchorMs = document.hidden ? null : Date.now();
+    dialogs.closeAll();
+    board.clearSelection();
+    saveProfile(profile);
+    renderAll();
+    syncStatusDialogs();
+    announce(i18n.t('srDailyStarted', { date: todayDateKey }));
+  }
+
+  function retryDailyChallenge(): void {
+    stopAutoComplete();
+    stopAutoFoundation();
+    paused = false;
+    const dateKey = profile.daily.activeDateKey ?? formatLocalDateKey(new Date());
+    profile.daily.activeDateKey = dateKey;
+    profile.game = createDailyGame(dateKey);
+    activeHint = null;
+    timerAnchorMs = document.hidden ? null : Date.now();
+    dialogs.closeAll();
+    board.clearSelection();
+    saveProfile(profile);
+    renderAll();
+    syncStatusDialogs();
+  }
+
+  function returnToCampaign(): void {
+    stopAutoComplete();
+    stopAutoFoundation();
+    paused = false;
+    if (profile.savedCampaignGame) {
+      profile.game = cloneGameState(profile.savedCampaignGame);
+      profile.savedCampaignGame = null;
+    } else {
+      const key = String(profile.currentLevel);
+      const existing = profile.playedSeeds[key] ?? [];
+      const picked = pickNextSeed(profile.currentLevel, existing);
+      profile.playedSeeds[key] = picked.nextPlayedSeeds;
+      profile.game = createGame(profile.currentLevel, picked.seed);
+    }
+    profile.daily.activeDateKey = null;
+    activeHint = null;
+    timerAnchorMs = profile.game.status === 'playing' && !document.hidden ? Date.now() : null;
+    dialogs.closeAll();
+    board.clearSelection();
+    saveProfile(profile);
+    renderAll();
+    syncStatusDialogs();
+    announce(i18n.t('srReturnedToCampaign', { level: profile.game.level }));
   }
 
   function applyNextState(
@@ -488,10 +603,19 @@ function bootstrap(): void {
   }
 
   function syncStatusDialogs(): void {
+    const dailyDateKey = profile.daily.activeDateKey;
     if (profile.game.status === 'won') {
-      dialogs.openWon(profile.game);
+      if (dailyDateKey !== null) {
+        dialogs.openDailyWon(profile.game, dailyDateKey, profile.daily);
+      } else {
+        dialogs.openWon(profile.game);
+      }
     } else if (profile.game.status === 'lost') {
-      dialogs.openLost(profile.game);
+      if (dailyDateKey !== null) {
+        dialogs.openDailyLost(profile.game, dailyDateKey);
+      } else {
+        dialogs.openLost(profile.game);
+      }
     } else if (profile.game.status === 'stuck') {
       dialogs.openStuck(profile.game.undosLeft);
     }
@@ -500,7 +624,7 @@ function bootstrap(): void {
   function openMenuDialog(): void {
     dialogs.openMenu(
       profile.game,
-      profile.stats,
+      getMenuDailyInfo(),
       installController.getState(),
       updateController.getState(),
     );
@@ -676,13 +800,26 @@ function bootstrap(): void {
         'language' in patch ||
         'tapToMove' in patch ||
         'autoFoundation' in patch ||
-        'leftHanded' in patch
+        'leftHanded' in patch ||
+        'theme' in patch ||
+        'tableColor' in patch ||
+        'cardBack' in patch
       ) {
         dialogs.refreshSettings(settings);
       }
     },
     onVolumePreview() {
       sound.play('hint');
+    },
+    onOpenStats() {
+      dialogs.openStats(profile.stats, profile.extendedStats, profile.daily, profile.currentLevel);
+    },
+    onCloseStats(returnToMenu) {
+      if (returnToMenu) {
+        openMenuDialog();
+      } else {
+        dialogs.closeAll();
+      }
     },
     onOpenHowToPlay() {
       dialogs.openHowToPlay(true);
@@ -697,6 +834,15 @@ function bootstrap(): void {
       } else {
         dialogs.closeAll();
       }
+    },
+    onStartDaily() {
+      startDailyChallenge();
+    },
+    onBackToCampaign() {
+      returnToCampaign();
+    },
+    onRetryDaily() {
+      retryDailyChallenge();
     },
     onExportBackup() {
       persistNow();
@@ -766,7 +912,7 @@ function bootstrap(): void {
       dialogs.openSettings(settings);
     },
     onRequestRestart() {
-      dialogs.openConfirmRestart(profile.game.moves);
+      dialogs.openConfirmRestart(isDailyMode() ? 0 : profile.game.moves);
     },
     onConfirmRestart() {
       stopAutoComplete();
@@ -790,7 +936,7 @@ function bootstrap(): void {
       openMenuDialog();
     },
     onRequestGiveUp() {
-      dialogs.openConfirmGiveUp();
+      dialogs.openConfirmGiveUp(isDailyMode());
     },
     onConfirmGiveUp() {
       stopAutoComplete();
@@ -804,7 +950,7 @@ function bootstrap(): void {
       dialogs.closeAll();
       renderAll();
       announce(i18n.t('srLost'));
-      dialogs.openLost(profile.game);
+      syncStatusDialogs();
     },
     onCancelGiveUp() {
       openMenuDialog();
@@ -853,7 +999,7 @@ function bootstrap(): void {
       dialogs.closeAll();
       renderAll();
       announce(i18n.t('srLost'));
-      dialogs.openLost(profile.game);
+      syncStatusDialogs();
     },
     onNextLevel() {
       startLevel(Math.min(MAX_LEVEL, profile.currentLevel + 1));
@@ -882,10 +1028,13 @@ function bootstrap(): void {
     const installState = installController.getState();
     const updateState = updateController.getState();
 
-    hudLevel.textContent = i18n.t('hudLevel', {
-      level: game.level,
-      name: i18n.levelName(game.level),
-    });
+    hudLevel.textContent =
+      profile.daily.activeDateKey !== null
+        ? i18n.t('hudDaily', { date: profile.daily.activeDateKey })
+        : i18n.t('hudLevel', {
+            level: game.level,
+            name: i18n.levelName(game.level),
+          });
     hudTime.textContent = formatDuration(game.elapsedMs);
     hudMoves.textContent = i18n.moves(game.moves);
 
@@ -937,7 +1086,7 @@ function bootstrap(): void {
     renderHud();
     dialogs.refreshMenu(
       profile.game,
-      profile.stats,
+      getMenuDailyInfo(),
       installController.getState(),
       updateController.getState(),
     );
@@ -947,7 +1096,7 @@ function bootstrap(): void {
     renderHud();
     dialogs.refreshMenu(
       profile.game,
-      profile.stats,
+      getMenuDailyInfo(),
       installController.getState(),
       updateController.getState(),
     );
@@ -960,12 +1109,19 @@ function bootstrap(): void {
       if (dialogs.getActiveDialog() === 'menu') {
         dialogs.refreshMenu(
           profile.game,
-          profile.stats,
+          getMenuDailyInfo(),
           installController.getState(),
           updateController.getState(),
         );
       } else if (dialogs.getActiveDialog() === 'settings') {
         dialogs.refreshSettings(settings);
+      } else if (dialogs.getActiveDialog() === 'stats') {
+        dialogs.refreshStats(
+          profile.stats,
+          profile.extendedStats,
+          profile.daily,
+          profile.currentLevel,
+        );
       }
     }
   });

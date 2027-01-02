@@ -4,8 +4,10 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium, expect, test, type Page } from '@playwright/test';
+import { createEmptyDailyProgress, formatLocalDateKey } from '../../src/game/daily';
 import { LEVELS } from '../../src/game/levels';
 import { createGame } from '../../src/game/rules';
+import { createEmptyExtendedStats } from '../../src/game/stats';
 import type { GameState } from '../../src/game/types';
 import { CURRENT_SCHEMA, SAVE_KEY, type SaveProfile } from '../../src/storage/save';
 
@@ -30,6 +32,7 @@ const MIME_TYPES = new Map<string, string>([
 function makeSaveProfile(
   game: GameState,
   settings: SaveProfile['settings'] = { tutorialSeen: true, tapToMove: false },
+  overrides: Partial<SaveProfile> = {},
 ): SaveProfile {
   const playedSeeds: Record<string, number[]> = {};
   const stats: Record<string, { played: number; won: number; bestTimeMs: number | null }> = {};
@@ -43,8 +46,12 @@ function makeSaveProfile(
     highestLevel: game.level,
     playedSeeds,
     stats,
+    extendedStats: createEmptyExtendedStats(),
+    daily: createEmptyDailyProgress(),
+    savedCampaignGame: null,
     settings,
     game,
+    ...overrides,
   };
 }
 
@@ -1181,5 +1188,137 @@ test.describe('Klondike Solitaire E2E', () => {
     await expect(page.locator('[data-testid="foundation-0"] .card')).toHaveCount(0);
     await expect(page.getByTestId('waste-top-card')).toHaveAttribute('data-card', String(aceOfClubs));
     await expect(page.getByTestId('hud-moves')).toHaveText('1 Zug');
+  });
+
+  test('switches theme, table color, and card back in Settings and persists across reload', async ({
+    page,
+  }) => {
+    const profile = makeSaveProfile(createGame(1, 69));
+    await seedSaveAndOpen(page, profile);
+
+    await page.getByTestId('btn-menu').click();
+    await page.getByTestId('btn-menu-settings').click();
+    await expect(page.getByTestId('dialog-settings')).toBeVisible();
+
+    // Switch to light theme, royal-blue table, red card back
+    await page.getByTestId('setting-theme').selectOption('light');
+    await page.getByTestId('setting-table-color').selectOption('royal-blue');
+    await page.getByTestId('setting-card-back').selectOption('red');
+
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(page.locator('html')).toHaveAttribute('data-table', 'royal-blue');
+    await expect(page.locator('html')).toHaveAttribute('data-card-back', 'red');
+
+    // Switch theme to dark and back to light to verify both work
+    await page.getByTestId('setting-theme').selectOption('dark');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await page.getByTestId('setting-theme').selectOption('light');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+
+    await page.getByTestId('btn-settings-close').click();
+
+    // Persists across reload
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(page.locator('html')).toHaveAttribute('data-table', 'royal-blue');
+    await expect(page.locator('html')).toHaveAttribute('data-card-back', 'red');
+
+    // Face-down cards still render loaded WebP images
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const imgs = Array.from(document.querySelectorAll<HTMLImageElement>('.card.face-down img'));
+          return imgs.length > 0 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+        }),
+      )
+      .toBe(true);
+  });
+
+  test('displays extended statistics dialog with win rate, streaks, times, and per-level breakdown', async ({
+    page,
+  }) => {
+    const profile = makeSaveProfile(
+      createGame(2, 18),
+      { tutorialSeen: true, tapToMove: false },
+      {
+        stats: {
+          '1': { played: 3, won: 2, bestTimeMs: 45_000 },
+          '2': { played: 1, won: 1, bestTimeMs: 75_000 },
+          '3': { played: 0, won: 0, bestTimeMs: null },
+          '4': { played: 0, won: 0, bestTimeMs: null },
+          '5': { played: 0, won: 0, bestTimeMs: null },
+          '6': { played: 0, won: 0, bestTimeMs: null },
+          '7': { played: 0, won: 0, bestTimeMs: null },
+          '8': { played: 0, won: 0, bestTimeMs: null },
+        },
+        extendedStats: {
+          currentStreak: 2,
+          bestStreak: 3,
+          totalWinTimeMs: 180_000,
+          timedWins: 3,
+        },
+      },
+    );
+    await seedSaveAndOpen(page, profile);
+
+    await page.getByTestId('btn-menu').click();
+    await page.getByTestId('btn-menu-stats').click();
+
+    const statsDialog = page.getByTestId('dialog-stats');
+    await expect(statsDialog).toBeVisible();
+    await expect(page.getByTestId('stats-total-played')).toHaveText('4');
+    await expect(page.getByTestId('stats-total-won')).toHaveText('3');
+    await expect(page.getByTestId('stats-win-rate')).toHaveText('75%');
+    await expect(page.getByTestId('stats-current-streak')).toHaveText('2');
+    await expect(page.getByTestId('stats-best-streak')).toHaveText('3');
+    await expect(page.getByTestId('stats-avg-win-time')).toHaveText('01:00');
+    await expect(page.getByTestId('stats-overall-best-time')).toHaveText('00:45');
+    await expect(page.locator('[data-testid="stats-level-table"] tbody tr')).toHaveCount(8);
+    await expect(page.getByTestId('stats-level-table')).toContainText('1 · Einsteiger');
+    await expect(page.getByTestId('stats-level-table')).toContainText('8 · Meister');
+  });
+
+  test('runs Daily Challenge roundtrip, survives reload mid-Daily, and restores saved campaign state losslessly', async ({
+    page,
+  }) => {
+    const profile = makeSaveProfile(createGame(1, 69));
+    await seedSaveAndOpen(page, profile);
+
+    // Make 1 move in campaign (Level 1, seed 69)
+    await playUiMove(page, 'T3T2:1');
+    await expect(page.getByTestId('hud-moves')).toHaveText('1 Zug');
+    await expect(page.getByTestId('hud-level')).toContainText('Stufe 1 · Einsteiger');
+
+    // Start Daily Challenge from Menu
+    await page.getByTestId('btn-menu').click();
+    await page.getByTestId('btn-menu-daily').click();
+
+    const todayKey = formatLocalDateKey(new Date());
+    await expect(page.getByTestId('hud-level')).toHaveText(`Täglich · ${todayKey}`);
+    await expect(page.getByTestId('hud-moves')).toHaveText('0 Züge');
+
+    // Make 1 move in Daily (draw from stock)
+    await page.getByTestId('stock-pile').click();
+    await expect(page.getByTestId('hud-moves')).toHaveText('1 Zug');
+
+    // Reload mid-Daily -> stays in Daily AND preserves savedCampaignGame
+    await page.reload();
+    await expect(page.getByTestId('hud-level')).toHaveText(`Täglich · ${todayKey}`);
+    await expect(page.getByTestId('hud-moves')).toHaveText('1 Zug');
+
+    // Return to campaign via Menu -> original campaign seed & moves are restored
+    await page.getByTestId('btn-menu').click();
+    await page.getByTestId('btn-back-to-campaign').click();
+
+    await expect(page.getByTestId('hud-level')).toContainText('Stufe 1 · Einsteiger');
+    await expect(page.getByTestId('hud-moves')).toHaveText('1 Zug');
+
+    const restoredSave = await page.evaluate(() =>
+      JSON.parse(window.localStorage.getItem('solitaire:save') || '{}'),
+    );
+    expect(restoredSave.game?.seed).toBe(69);
+    expect(restoredSave.game?.moves).toBe(1);
+    expect(restoredSave.daily?.activeDateKey).toBeNull();
+    expect(restoredSave.savedCampaignGame).toBeNull();
   });
 });
