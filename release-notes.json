@@ -2,5 +2,11 @@
   "1.0.0": [
     "Erste Version von Klondike Solitaire mit 8 Stufen und 640 gewinnbaren Startwerten",
     "Offline spielbar als installierbare Web-App mit automatischer Spielstand-Sicherung"
+  ],
+  "1.1.0": [
+    "Einstellungen im Menü: Sprache (System, Deutsch, Englisch), Soundeffekte mit Lautstärkeregler und Animationsmodus",
+    "Runde neu starten: aktuellen Startwert nach Bestätigung unverändert von vorn spielen",
+    "Spielanleitung mit Regeln und Maus-, Touch- und Tastatursteuerung (wird neuen Profilen beim ersten Start einmalig gezeigt)",
+    "Datensicherung als JSON-Export und -Import sowie verbesserte Tastaturbedienung und Screenreader-Ansagen"
   ]
 }

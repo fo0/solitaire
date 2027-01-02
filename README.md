@@ -2,7 +2,7 @@
 
 **[Solitaire installieren](https://fo0.github.io/solitaire/)**
 
-Klassisches Klondike Solitaire (7 Spalten, 4 Ablagen, 8 Stufen mit 640 nachweislich gewinnbaren Startwerten) als offline lauffähige Web-App (PWA) für Chromebook und Browser.
+Klassisches Klondike Solitaire (7 Spalten, 4 Ablagen, 8 Stufen mit 640 nachweislich gewinnbaren Startwerten) als offline lauffähige Web-App (PWA) für Chromebook und Browser — mit Deutsch/Englisch, Web-Audio-Soundeffekten, Einstellungen, Spielanleitung, Runde neu starten sowie JSON-Datensicherung.
 
 ## Installation (in 3 Schritten)
 

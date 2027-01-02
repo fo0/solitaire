@@ -7,15 +7,14 @@ import {
 } from '../game/rules';
 import {
   cardToAssetName,
-  cardToGermanName,
   getSuit,
   isRedSuit,
-  suitToGermanName,
   suitToSymbol,
   type GameState,
   type HintMove,
   type Suit,
 } from '../game/types';
+import type { I18nController } from '../i18n';
 import { computeBoardLayout, computeColumnCardTops, type BoardLayoutMetrics } from './layout';
 
 export type SelectionSource =
@@ -23,12 +22,16 @@ export type SelectionSource =
   | { kind: 'tableau'; col: number; cardIndex: number };
 
 export interface BoardCallbacks {
+  i18n: I18nController;
+  isReducedMotion(): boolean;
   onStockClick(): void;
   onWasteToFoundation(): void;
   onWasteToTableau(toCol: number): void;
   onTableauToFoundation(fromCol: number): void;
   onTableauToTableau(fromCol: number, cardIndex: number, toCol: number): void;
   onAutoComplete(): void;
+  onInvalidDrop(): void;
+  onSelectionChange?(selectedCard: number | null): void;
 }
 
 export interface BoardView {
@@ -53,20 +56,21 @@ function cardImgUrl(assetName: string): string {
   return `${import.meta.env.BASE_URL}cards/${assetName}.webp`;
 }
 
-function prefersReducedMotion(): boolean {
-  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-}
-
-function overlapArea(a: { left: number; top: number; right: number; bottom: number }, b: DOMRect): number {
+function overlapArea(
+  a: { left: number; top: number; right: number; bottom: number },
+  b: DOMRect,
+): number {
   const x = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
   const y = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
   return x * y;
 }
 
 export function createBoardView(callbacks: BoardCallbacks): BoardView {
+  const { i18n } = callbacks;
+
   const viewport = document.createElement('main');
   viewport.className = 'board-viewport';
-  viewport.setAttribute('aria-label', 'Spieltisch');
+  viewport.setAttribute('aria-label', i18n.t('boardAriaLabel'));
 
   const boardEl = document.createElement('div');
   boardEl.className = 'board';
@@ -95,7 +99,7 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
   autoCompleteBtn.type = 'button';
   autoCompleteBtn.className = 'btn btn-primary btn-auto-complete';
   autoCompleteBtn.dataset.testid = 'btn-auto-complete';
-  autoCompleteBtn.textContent = 'Fertig legen';
+  autoCompleteBtn.textContent = i18n.t('btnAutoComplete');
   autoCompleteBtn.addEventListener('click', () => callbacks.onAutoComplete());
   autoCompleteZone.appendChild(autoCompleteBtn);
 
@@ -137,9 +141,15 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
   // Click background clears selection
   viewport.addEventListener('click', (event) => {
     if (Date.now() < suppressClickUntil) return;
-    if (event.target === viewport || event.target === boardEl || event.target === tableauRow || event.target === topRow) {
+    if (
+      event.target === viewport ||
+      event.target === boardEl ||
+      event.target === tableauRow ||
+      event.target === topRow
+    ) {
       if (selection) {
         selection = null;
+        callbacks.onSelectionChange?.(null);
         renderNow();
       }
     }
@@ -170,21 +180,33 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
       if (!selection) return;
       if (selection.kind === 'waste') {
         const top = currentState.waste[currentState.waste.length - 1];
-        if (top !== undefined && getSuit(top) === suitIndex && canMoveToFoundation(currentState.foundations, top)) {
+        if (
+          top !== undefined &&
+          getSuit(top) === suitIndex &&
+          canMoveToFoundation(currentState.foundations, top)
+        ) {
           selection = null;
           callbacks.onWasteToFoundation();
+          return;
         }
       } else {
         const pile = currentState.tableau[selection.col]!;
         if (selection.cardIndex === pile.length - 1) {
           const top = pile[pile.length - 1];
-          if (top && top.faceUp && getSuit(top.card) === suitIndex && canMoveToFoundation(currentState.foundations, top.card)) {
+          if (
+            top &&
+            top.faceUp &&
+            getSuit(top.card) === suitIndex &&
+            canMoveToFoundation(currentState.foundations, top.card)
+          ) {
             const fromCol = selection.col;
             selection = null;
             callbacks.onTableauToFoundation(fromCol);
+            return;
           }
         }
       }
+      callbacks.onInvalidDrop();
     };
 
     fEl.addEventListener('click', () => {
@@ -207,7 +229,10 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
     return state.tableau[source.col]!.slice(source.cardIndex).map((c) => c.card);
   }
 
-  function getValidTargets(state: GameState, source: SelectionSource): {
+  function getValidTargets(
+    state: GameState,
+    source: SelectionSource,
+  ): {
     foundationSuit: Suit | null;
     tableauCols: number[];
   } {
@@ -280,7 +305,10 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
     const now = Date.now();
     const leadCard = getSourceCards(currentState, source)[0];
     const key = `${sourceKey(source)}:${leadCard ?? 'none'}`;
-    const isRapidRepeat = lastClickInfo !== null && lastClickInfo.key === key && now - lastClickInfo.at < DOUBLE_CLICK_MS;
+    const isRapidRepeat =
+      lastClickInfo !== null &&
+      lastClickInfo.key === key &&
+      now - lastClickInfo.at < DOUBLE_CLICK_MS;
     lastClickInfo = { key, at: now };
 
     // If rapid second click on same top card -> send to foundation if valid
@@ -304,11 +332,13 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
     // Toggle off if clicking the exact same selected card (slow second click)
     if (selection && sourceKey(selection) === sourceKey(source)) {
       selection = null;
+      callbacks.onSelectionChange?.(null);
       renderNow();
       return;
     }
 
     selection = source;
+    callbacks.onSelectionChange?.(leadCard ?? null);
     renderNow();
   }
 
@@ -405,7 +435,13 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
         for (const origEl of stackEls) {
           const rect = origEl.getBoundingClientRect();
           const clone = origEl.cloneNode(true) as HTMLElement;
-          clone.classList.remove('selected', 'selected-head', 'hint-source', 'hint-target', 'valid-target');
+          clone.classList.remove(
+            'selected',
+            'selected-head',
+            'hint-source',
+            'hint-target',
+            'valid-target',
+          );
           clone.style.position = 'absolute';
           clone.style.left = `${rect.left - firstRect.left}px`;
           clone.style.top = `${rect.top - firstRect.top}px`;
@@ -424,7 +460,12 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
         }
       };
 
-      const findBestZone = (x: number, y: number, pointerX: number, pointerY: number): DropZone | null => {
+      const findBestZone = (
+        x: number,
+        y: number,
+        pointerX: number,
+        pointerY: number,
+      ): DropZone | null => {
         const dragRect = {
           left: x,
           top: y,
@@ -505,7 +546,7 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
           return;
         }
 
-        if (prefersReducedMotion()) {
+        if (callbacks.isReducedMotion()) {
           layerToRemove.remove();
           originals.forEach((el) => el.classList.remove('drag-source-hidden'));
           return;
@@ -550,6 +591,7 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
             }
           }
         } else {
+          callbacks.onInvalidDrop();
           glideBackAndCleanup();
         }
       };
@@ -591,9 +633,25 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
     return badge;
   }
 
+  function captureBoardFocus(): string | null {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !boardEl.contains(active)) return null;
+    if (active.dataset.testid) {
+      return `[data-testid="${active.dataset.testid}"]`;
+    }
+    if (active.dataset.card) {
+      return `.card[data-card="${active.dataset.card}"][tabindex="0"]`;
+    }
+    return null;
+  }
+
   function renderNow(): void {
     if (!currentState) return;
     const state = currentState;
+    const focusRestoreSelector = captureBoardFocus();
+
+    viewport.setAttribute('aria-label', i18n.t('boardAriaLabel'));
+    autoCompleteBtn.textContent = i18n.t('btnAutoComplete');
 
     // Validate selection still exists
     if (selection) {
@@ -633,24 +691,24 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
       badge.className = 'stock-count-badge';
       badge.textContent = String(state.stock.length);
       stockEl.appendChild(badge);
-      stockEl.setAttribute('aria-label', `Stapel, ${state.stock.length} Karten`);
+      stockEl.setAttribute('aria-label', i18n.stockCards(state.stock.length));
     } else if (canRecycleStock(state)) {
       const icon = document.createElement('span');
       icon.className = 'stock-empty-icon';
       icon.textContent = '↻';
       stockEl.appendChild(icon);
-      stockEl.setAttribute('aria-label', 'Stapel umdrehen');
+      stockEl.setAttribute('aria-label', i18n.t('stockRecycle'));
     } else {
       const icon = document.createElement('span');
       icon.className = 'stock-empty-icon exhausted';
       icon.textContent = canDrawStock(state) ? '↻' : '✕';
       stockEl.appendChild(icon);
-      stockEl.setAttribute('aria-label', 'Stapel leer');
+      stockEl.setAttribute('aria-label', i18n.t('stockEmpty'));
     }
 
     if (currentHint?.kind === 'stock') {
       stockEl.classList.add('hint-source');
-      stockEl.appendChild(createHintBadge('Stapel'));
+      stockEl.appendChild(createHintBadge(i18n.t('hintBadgeStock')));
     }
 
     // 3. Waste pile (fanned 3 cards for draw === 3, single top card for draw === 1)
@@ -676,12 +734,18 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
         cardEl.appendChild(img);
 
         if (isTop) {
+          const isSelected = selection?.kind === 'waste';
           cardEl.dataset.testid = 'waste-top-card';
           cardEl.setAttribute('role', 'button');
           cardEl.tabIndex = 0;
-          cardEl.setAttribute('aria-label', `Offener Stapel: ${cardToGermanName(card)}`);
+          cardEl.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+          const baseLabel = i18n.t('wasteCardAria', { card: i18n.cardName(card) });
+          cardEl.setAttribute(
+            'aria-label',
+            isSelected ? `${baseLabel}${i18n.t('tableauCardSelectedSuffix')}` : baseLabel,
+          );
 
-          if (selection?.kind === 'waste') {
+          if (isSelected) {
             cardEl.classList.add('selected', 'selected-head');
           }
 
@@ -690,7 +754,7 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
             currentHint?.kind === 'waste-to-tableau'
           ) {
             cardEl.classList.add('hint-source');
-            cardEl.appendChild(createHintBadge('Tipp'));
+            cardEl.appendChild(createHintBadge(i18n.t('hintBadgeSource')));
           }
 
           const src: SelectionSource = { kind: 'waste' };
@@ -724,7 +788,7 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
         sym.className = isRedSuit(suit) ? 'foundation-suit-symbol red' : 'foundation-suit-symbol';
         sym.textContent = suitToSymbol(suit);
         fEl.appendChild(sym);
-        fEl.setAttribute('aria-label', `Ablage ${suitToGermanName(suit)}, leer`);
+        fEl.setAttribute('aria-label', i18n.t('foundationEmptyAria', { suit: i18n.suitName(suit) }));
       } else {
         const topCard = pile[pile.length - 1]!;
         const cardEl = document.createElement('div');
@@ -737,7 +801,10 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
         fEl.appendChild(cardEl);
         fEl.setAttribute(
           'aria-label',
-          `Ablage ${suitToGermanName(suit)}, ${cardToGermanName(topCard)}`,
+          i18n.t('foundationCardAria', {
+            suit: i18n.suitName(suit),
+            card: i18n.cardName(topCard),
+          }),
         );
       }
 
@@ -751,7 +818,7 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
         currentHint.suit === suit
       ) {
         fEl.classList.add('hint-target');
-        fEl.appendChild(createHintBadge('Hierhin'));
+        fEl.appendChild(createHintBadge(i18n.t('hintBadgeTarget')));
       }
     });
 
@@ -771,20 +838,23 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
         emptySlot.dataset.testid = `tableau-empty-${colIdx}`;
         emptySlot.setAttribute('role', 'button');
         emptySlot.tabIndex = 0;
-        emptySlot.setAttribute('aria-label', `Spalte ${colIdx + 1}, leer`);
-        emptySlot.textContent = 'K';
+        emptySlot.setAttribute('aria-label', i18n.t('tableauEmptyAria', { col: colIdx + 1 }));
+        emptySlot.textContent = i18n.t('emptyKingSymbol');
 
         if (isColValidTarget) {
           emptySlot.classList.add('valid-target');
         }
         if (isColHintTarget) {
           emptySlot.classList.add('hint-target');
-          emptySlot.appendChild(createHintBadge('Hierhin'));
+          emptySlot.appendChild(createHintBadge(i18n.t('hintBadgeTarget')));
         }
 
         const activateEmpty = (): void => {
           if (isAutoCompleting || !currentState || currentState.status !== 'playing') return;
-          tryMoveSelectionToTableau(colIdx);
+          if (!selection) return;
+          if (!tryMoveSelectionToTableau(colIdx)) {
+            callbacks.onInvalidDrop();
+          }
         };
 
         emptySlot.addEventListener('click', (event) => {
@@ -822,13 +892,30 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
         cardEl.appendChild(img);
 
         if (entry.faceUp) {
+          const isSelected =
+            selection?.kind === 'tableau' &&
+            selection.col === colIdx &&
+            cardIdx >= selection.cardIndex;
+          const isSelectedHead =
+            selection?.kind === 'tableau' &&
+            selection.col === colIdx &&
+            cardIdx === selection.cardIndex;
+
           cardEl.setAttribute('role', 'button');
           cardEl.tabIndex = 0;
-          cardEl.setAttribute('aria-label', cardToGermanName(entry.card));
+          cardEl.setAttribute('aria-pressed', isSelectedHead ? 'true' : 'false');
+          const baseLabel = i18n.t('tableauCardAria', {
+            card: i18n.cardName(entry.card),
+            col: colIdx + 1,
+          });
+          cardEl.setAttribute(
+            'aria-label',
+            isSelectedHead ? `${baseLabel}${i18n.t('tableauCardSelectedSuffix')}` : baseLabel,
+          );
 
-          if (selection?.kind === 'tableau' && selection.col === colIdx && cardIdx >= selection.cardIndex) {
+          if (isSelected) {
             cardEl.classList.add('selected');
-            if (cardIdx === selection.cardIndex) {
+            if (isSelectedHead) {
               cardEl.classList.add('selected-head');
             }
           }
@@ -846,12 +933,12 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
               currentHint.cardIndex === cardIdx)
           ) {
             cardEl.classList.add('hint-source');
-            cardEl.appendChild(createHintBadge('Tipp'));
+            cardEl.appendChild(createHintBadge(i18n.t('hintBadgeSource')));
           }
 
           if (isLast && isColHintTarget) {
             cardEl.classList.add('hint-target');
-            cardEl.appendChild(createHintBadge('Hierhin'));
+            cardEl.appendChild(createHintBadge(i18n.t('hintBadgeTarget')));
           }
 
           const src: SelectionSource = { kind: 'tableau', col: colIdx, cardIndex: cardIdx };
@@ -874,6 +961,10 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
         colEl.appendChild(cardEl);
       });
     });
+
+    if (focusRestoreSelector) {
+      boardEl.querySelector<HTMLElement>(focusRestoreSelector)?.focus();
+    }
   }
 
   const resizeObserver = new ResizeObserver(() => {

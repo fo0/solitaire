@@ -102,7 +102,7 @@ export function createUpdateController(): UpdateController {
     onNeedRefresh() {
       swUpdateReady = true;
       void fetchRemoteVersion().then((remote) => {
-        availableVersion = remote?.version ?? availableVersion ?? 'neu';
+        availableVersion = remote?.version ?? availableVersion;
         availableNotes = remote?.notes ?? availableNotes;
         status = 'available';
         notify();

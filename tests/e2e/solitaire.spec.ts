@@ -27,7 +27,10 @@ const MIME_TYPES = new Map<string, string>([
   ['.webmanifest', 'application/manifest+json; charset=utf-8'],
 ]);
 
-function makeSaveProfile(game: GameState): SaveProfile {
+function makeSaveProfile(
+  game: GameState,
+  settings: SaveProfile['settings'] = { tutorialSeen: true },
+): SaveProfile {
   const playedSeeds: Record<string, number[]> = {};
   const stats: Record<string, { played: number; won: number; bestTimeMs: number | null }> = {};
   for (const lvl of LEVELS) {
@@ -40,7 +43,7 @@ function makeSaveProfile(game: GameState): SaveProfile {
     highestLevel: game.level,
     playedSeeds,
     stats,
-    settings: {},
+    settings,
     game,
   };
 }
@@ -230,6 +233,7 @@ test.describe('Klondike Solitaire E2E', () => {
     const context = await browser.newContext({
       viewport: { width: 1366, height: 650 },
       hasTouch: true,
+      locale: 'de-DE',
     });
     const page = await context.newPage();
 
@@ -434,7 +438,10 @@ test.describe('Klondike Solitaire E2E', () => {
     expect(buildResult.status, buildResult.stderr).toBe(0);
 
     const server = await startSwitchableServer(buildADir);
-    const context = await browser.newContext({ viewport: { width: 1366, height: 650 } });
+    const context = await browser.newContext({
+      viewport: { width: 1366, height: 650 },
+      locale: 'de-DE',
+    });
     const page = await context.newPage();
 
     try {
@@ -503,7 +510,10 @@ test.describe('Klondike Solitaire E2E', () => {
   test('starts completely when reloaded offline with all card WebP images loaded', async ({
     browser,
   }) => {
-    const context = await browser.newContext({ viewport: { width: 1366, height: 650 } });
+    const context = await browser.newContext({
+      viewport: { width: 1366, height: 650 },
+      locale: 'de-DE',
+    });
     const page = await context.newPage();
     const pageErrors: Error[] = [];
     page.on('pageerror', (err) => pageErrors.push(err));
@@ -674,6 +684,236 @@ test.describe('Klondike Solitaire E2E', () => {
         metrics.lastBottom,
         `last card inside viewport at ${vp.width}x${vp.height}`,
       ).toBeLessThanOrEqual(metrics.innerHeight + 1);
+    }
+  });
+
+  test('auto-detects English locale from browser context and shows English UI', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 1366, height: 650 },
+      locale: 'en-US',
+    });
+    const page = await context.newPage();
+
+    try {
+      await page.goto('http://127.0.0.1:4173/solitaire/');
+      await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+      await expect(page.getByTestId('dialog-how-to-play')).toBeVisible();
+      await expect(page.getByTestId('dialog-how-to-play')).toContainText('How to play');
+
+      await page.getByTestId('btn-tutorial-close').click();
+      await expect(page.getByTestId('dialog-how-to-play')).toHaveCount(0);
+
+      await expect(page.getByTestId('hud-level')).toContainText('Level 1 · Beginner');
+      await expect(page.getByTestId('hud-moves')).toHaveText('0 moves');
+      await expect(page.getByTestId('btn-hint')).toHaveText('Hint (5)');
+      await expect(page.getByTestId('btn-undo')).toHaveText('Undo (20)');
+      await expect(page.getByTestId('btn-menu')).toContainText('Menu');
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('switches language in settings immediately and persists across reload', async ({ page }) => {
+    const profile = makeSaveProfile(createGame(1, 69));
+    await seedSaveAndOpen(page, profile);
+
+    await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+    await expect(page.getByTestId('hud-level')).toContainText('Stufe 1 · Einsteiger');
+
+    await page.getByTestId('btn-menu').click();
+    await page.getByTestId('btn-menu-settings').click();
+    await expect(page.getByTestId('dialog-settings')).toBeVisible();
+
+    await page.getByTestId('setting-language').selectOption('en');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    await expect(page.getByTestId('dialog-settings')).toContainText('Settings');
+    await expect(page.getByTestId('hud-level')).toContainText('Level 1 · Beginner');
+
+    await page.getByTestId('btn-settings-close').click();
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    await expect(page.getByTestId('hud-level')).toContainText('Level 1 · Beginner');
+
+    await page.getByTestId('btn-menu').click();
+    await page.getByTestId('btn-menu-settings').click();
+    await page.getByTestId('setting-language').selectOption('de');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+    await expect(page.getByTestId('hud-level')).toContainText('Stufe 1 · Einsteiger');
+  });
+
+  test('restarts the same deal and counts a loss only when at least one move was made', async ({
+    page,
+  }) => {
+    const profile = makeSaveProfile(createGame(1, 69));
+    await seedSaveAndOpen(page, profile);
+
+    const readTableauCards = () =>
+      page.evaluate(() =>
+        Array.from(document.querySelectorAll<HTMLElement>('.tableau-col .card')).map(
+          (el) => `${el.dataset.col}:${el.dataset.card}:${el.dataset.faceUp}`,
+        ),
+      );
+
+    const initialCards = await readTableauCards();
+
+    await playUiMove(page, 'T3T2:1');
+    await playUiMove(page, 'T5T3:1');
+    await page.getByTestId('btn-hint').click();
+    await expect(page.getByTestId('hud-moves')).toHaveText('2 Züge');
+    await expect(page.getByTestId('btn-hint')).toHaveText('Tipp (4)');
+
+    await page.getByTestId('btn-menu').click();
+    await page.getByTestId('btn-menu-restart').click();
+    await expect(page.getByTestId('dialog-confirm-restart')).toBeVisible();
+    await page.getByTestId('btn-confirm-restart').click();
+
+    await expect(page.getByTestId('hud-moves')).toHaveText('0 Züge');
+    await expect(page.getByTestId('btn-hint')).toHaveText('Tipp (5)');
+    expect(await readTableauCards()).toEqual(initialCards);
+
+    const statsAfterFirstRestart = await page.evaluate(() => {
+      const parsed = JSON.parse(window.localStorage.getItem('solitaire:save') || '{}');
+      return parsed.stats?.['1'];
+    });
+    expect(statsAfterFirstRestart.played).toBe(1);
+    expect(statsAfterFirstRestart.won).toBe(0);
+
+    // Restarting again at 0 moves must not count another loss
+    await page.getByTestId('btn-menu').click();
+    await page.getByTestId('btn-menu-restart').click();
+    await page.getByTestId('btn-confirm-restart').click();
+
+    const statsAfterZeroMoveRestart = await page.evaluate(() => {
+      const parsed = JSON.parse(window.localStorage.getItem('solitaire:save') || '{}');
+      return parsed.stats?.['1'];
+    });
+    expect(statsAfterZeroMoveRestart.played).toBe(1);
+    expect(statsAfterZeroMoveRestart.won).toBe(0);
+  });
+
+  test('exports and imports a profile backup while rejecting invalid files and keeping sibling keys', async ({
+    page,
+  }) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solitaire-backup-e2e-'));
+    try {
+      const profile = makeSaveProfile(createGame(1, 69));
+      await seedSaveAndOpen(page, profile);
+      await page.evaluate(() => {
+        window.localStorage.setItem('mahjong:save', '{"schema":1,"keep":true}');
+      });
+
+      await playUiMove(page, 'T3T2:1');
+      await playUiMove(page, 'T5T3:1');
+      await expect(page.getByTestId('hud-moves')).toHaveText('2 Züge');
+
+      await page.getByTestId('btn-menu').click();
+      await page.getByTestId('btn-menu-settings').click();
+      await page.getByTestId('setting-sound-toggle').click();
+      await expect(page.getByTestId('setting-sound-toggle')).toHaveAttribute(
+        'aria-checked',
+        'false',
+      );
+
+      const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        page.getByTestId('btn-export-backup').click(),
+      ]);
+      expect(download.suggestedFilename()).toMatch(/^solitaire-backup-\d{4}-\d{2}-\d{2}\.json$/);
+      const backupPath = path.join(tmpDir, download.suggestedFilename());
+      await download.saveAs(backupPath);
+
+      // Change local state by resetting profile
+      await page.getByTestId('btn-settings-back').click();
+      await page.getByTestId('btn-delete-profile').click();
+      await page.getByTestId('btn-confirm-delete-profile').click();
+      await expect(page.getByTestId('hud-moves')).toHaveText('0 Züge');
+
+      // Try invalid backup file -> clear error toast, no confirm dialog
+      const invalidPath = path.join(tmpDir, 'invalid.json');
+      fs.writeFileSync(invalidPath, '{"schema":1,"game":"corrupt"}', 'utf8');
+
+      await page.getByTestId('btn-menu').click();
+      await page.getByTestId('btn-menu-settings').click();
+      const [badChooser] = await Promise.all([
+        page.waitForEvent('filechooser'),
+        page.getByTestId('btn-import-backup').click(),
+      ]);
+      await badChooser.setFiles(invalidPath);
+      await expect(page.locator('.toast-container')).toContainText('Ungültige Sicherungsdatei');
+      await expect(page.getByTestId('dialog-confirm-import')).toHaveCount(0);
+
+      // Import valid backup file -> confirm dialog -> restores moves, seed, settings, keeps mahjong:save
+      const [goodChooser] = await Promise.all([
+        page.waitForEvent('filechooser'),
+        page.getByTestId('btn-import-backup').click(),
+      ]);
+      await goodChooser.setFiles(backupPath);
+      await expect(page.getByTestId('dialog-confirm-import')).toBeVisible();
+      await page.getByTestId('btn-confirm-import').click();
+
+      await expect(page.locator('.toast-container')).toContainText(
+        'Sicherung erfolgreich importiert',
+      );
+      await expect(page.getByTestId('hud-moves')).toHaveText('2 Züge');
+
+      const restored = await page.evaluate(() => ({
+        save: JSON.parse(window.localStorage.getItem('solitaire:save') || '{}'),
+        mahjong: window.localStorage.getItem('mahjong:save'),
+      }));
+      expect(restored.save.game?.seed).toBe(69);
+      expect(restored.save.settings?.soundEnabled).toBe(false);
+      expect(restored.mahjong).toBe('{"schema":1,"keep":true}');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('shows tutorial automatically on first start only and skips existing profiles with progress', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 1366, height: 650 },
+      locale: 'de-DE',
+    });
+    const page = await context.newPage();
+
+    try {
+      // 1. Fresh start -> tutorial dialog appears automatically
+      await page.goto('http://127.0.0.1:4173/solitaire/');
+      await expect(page.getByTestId('dialog-how-to-play')).toBeVisible();
+      await page.getByTestId('btn-tutorial-close').click();
+      await expect(page.getByTestId('dialog-how-to-play')).toHaveCount(0);
+
+      // 2. Reload -> tutorial does not re-open automatically
+      await page.reload();
+      await expect(page.getByTestId('dialog-how-to-play')).toHaveCount(0);
+
+      // 3. Still reachable manually from menu
+      await page.getByTestId('btn-menu').click();
+      await page.getByTestId('btn-menu-how-to-play').click();
+      await expect(page.getByTestId('dialog-how-to-play')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('dialog-menu')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('dialog-menu')).toHaveCount(0);
+
+      // 4. Existing profile with progress and no tutorialSeen flag must not auto-open tutorial
+      const progressed = createGame(1, 69);
+      progressed.moves = 2;
+      progressed.elapsedMs = 12_000;
+      const legacyProfile = makeSaveProfile(progressed, {});
+      await page.evaluate(
+        ({ key, payload }) => {
+          window.localStorage.setItem(key, JSON.stringify(payload));
+        },
+        { key: SAVE_KEY, payload: legacyProfile },
+      );
+      await page.reload();
+      await expect(page.getByTestId('dialog-how-to-play')).toHaveCount(0);
+    } finally {
+      await context.close();
     }
   });
 });
