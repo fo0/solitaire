@@ -27,6 +27,9 @@ export interface AppSettings {
   soundVolume: number;
   animations: AnimationSetting;
   tutorialSeen: boolean;
+  tapToMove: boolean;
+  autoFoundation: boolean;
+  leftHanded: boolean;
 }
 
 export const DEFAULT_SETTINGS: Readonly<AppSettings> = {
@@ -35,6 +38,9 @@ export const DEFAULT_SETTINGS: Readonly<AppSettings> = {
   soundVolume: 60,
   animations: 'system',
   tutorialSeen: false,
+  tapToMove: true,
+  autoFoundation: false,
+  leftHanded: false,
 };
 
 export interface ProfileSettings {
@@ -105,6 +111,14 @@ export function readSettings(raw: ProfileSettings | undefined | null): AppSettin
     : DEFAULT_SETTINGS.animations;
   const tutorialSeen: boolean =
     typeof source.tutorialSeen === 'boolean' ? source.tutorialSeen : DEFAULT_SETTINGS.tutorialSeen;
+  const tapToMove: boolean =
+    typeof source.tapToMove === 'boolean' ? source.tapToMove : DEFAULT_SETTINGS.tapToMove;
+  const autoFoundation: boolean =
+    typeof source.autoFoundation === 'boolean'
+      ? source.autoFoundation
+      : DEFAULT_SETTINGS.autoFoundation;
+  const leftHanded: boolean =
+    typeof source.leftHanded === 'boolean' ? source.leftHanded : DEFAULT_SETTINGS.leftHanded;
 
   return {
     language,
@@ -112,6 +126,9 @@ export function readSettings(raw: ProfileSettings | undefined | null): AppSettin
     soundVolume,
     animations,
     tutorialSeen,
+    tapToMove,
+    autoFoundation,
+    leftHanded,
   };
 }
 
@@ -130,6 +147,9 @@ export function applySettingsPatch(
     soundVolume: merged.soundVolume,
     animations: merged.animations,
     tutorialSeen: merged.tutorialSeen,
+    tapToMove: merged.tapToMove,
+    autoFoundation: merged.autoFoundation,
+    leftHanded: merged.leftHanded,
   };
   return merged;
 }
@@ -431,6 +451,15 @@ function normalizeSettings(raw: unknown): ProfileSettings {
   }
   if ('tutorialSeen' in result && typeof result.tutorialSeen !== 'boolean') {
     delete result.tutorialSeen;
+  }
+  if ('tapToMove' in result && typeof result.tapToMove !== 'boolean') {
+    result.tapToMove = DEFAULT_SETTINGS.tapToMove;
+  }
+  if ('autoFoundation' in result && typeof result.autoFoundation !== 'boolean') {
+    result.autoFoundation = DEFAULT_SETTINGS.autoFoundation;
+  }
+  if ('leftHanded' in result && typeof result.leftHanded !== 'boolean') {
+    result.leftHanded = DEFAULT_SETTINGS.leftHanded;
   }
   return result;
 }

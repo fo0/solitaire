@@ -13,9 +13,16 @@ export const de: Messages = {
   hudPassesTitle: 'Durchlauf {pass} von {passes}',
   btnHint: 'Tipp ({count})',
   btnUndo: 'Zurück ({count})',
+  btnPauseLabel: 'Spiel pausieren',
+  btnResumeLabel: 'Spiel fortsetzen',
   btnInstall: 'Installieren',
   btnMenu: 'Menü',
   menuUpdateBadgeLabel: 'Update verfügbar',
+
+  // Pause overlay
+  pauseTitle: 'Pausiert',
+  pauseBody: 'Das Spielfeld ist während der Pause verdeckt.',
+  btnResume: 'Fortsetzen',
 
   // Board & cards
   boardAriaLabel: 'Spieltisch',
@@ -102,6 +109,12 @@ export const de: Messages = {
   settingsAnimationsLabel: 'Animationen',
   settingsAnimationsReduced: 'Reduziert',
   settingsAnimationsFull: 'Voll',
+  settingsSectionGameplay: 'Spielkomfort',
+  settingsTapToMoveLabel: 'Antippen zum Ablegen',
+  settingsAutoFoundationLabel: 'Sichere Karten automatisch ablegen',
+  settingsLeftHandedLabel: 'Linkshänder-Layout',
+  settingsToggleOn: 'An',
+  settingsToggleOff: 'Aus',
   settingsSectionBackup: 'Datensicherung',
   settingsBackupHint:
     'Sichere dein gesamtes Profil als JSON-Datei oder stelle eine frühere Sicherung wieder her.',
@@ -126,6 +139,21 @@ export const de: Messages = {
     'Touch: Mit dem Finger ziehen und ablegen oder antippen zum Auswählen und Platzieren. Doppeltippen legt direkt auf die Ablage.',
   howToPlayControlKeyboard:
     'Tastatur: Mit Tab/Umschalt+Tab zwischen Stapeln und Karten wechseln, mit Enter oder Leertaste auswählen und ablegen, mit Escape Auswahl oder Dialoge schließen.',
+  howToPlayShortcutsHeading: 'Tastenkürzel',
+  shortcutUndoKey: 'Z / Strg+Z',
+  shortcutUndoDesc: 'Letzten Zug rückgängig machen',
+  shortcutHintKey: 'H',
+  shortcutHintDesc: 'Tipp anzeigen',
+  shortcutPauseKey: 'P',
+  shortcutPauseDesc: 'Spiel pausieren oder fortsetzen',
+  shortcutDrawKey: 'D / Leertaste',
+  shortcutDrawDesc: 'Vom Stapel ziehen oder umdrehen',
+  shortcutAutoCompleteKey: 'A',
+  shortcutAutoCompleteDesc: 'Fertig legen (wenn verfügbar)',
+  shortcutMenuKey: 'M',
+  shortcutMenuDesc: 'Menü öffnen oder schließen',
+  shortcutEscapeKey: 'Esc',
+  shortcutEscapeDesc: 'Dialog schließen, Pause beenden oder Auswahl aufheben',
   btnHowToPlayDone: 'Verstanden',
 
   // Confirmations
@@ -149,7 +177,9 @@ export const de: Messages = {
   confirmImportTitle: 'Sicherung importieren?',
   confirmImportBody:
     'Dein aktueller Spielstand, deine Statistik und deine Einstellungen werden durch die Sicherungsdatei ersetzt. Möchtest du fortfahren?',
-  confirmImportSummary: 'Inhalt: Stufe {level}, {moves}, {played} gespielte Partien.',
+  confirmImportSummary: 'Inhalt: Stufe {level}, {moves}, {played}.',
+  playedGamesSingular: '1 gespielte Partie',
+  playedGamesPlural: '{count} gespielte Partien',
   btnConfirmImport: 'Ja, importieren',
 
   // End-of-game & stuck dialogs
@@ -195,4 +225,6 @@ export const de: Messages = {
   srWon: 'Gewonnen! Alle 52 Karten abgelegt.',
   srStuck: 'Kein Zug mehr möglich.',
   srLost: 'Spiel verloren.',
+  srPaused: 'Spiel pausiert.',
+  srResumed: 'Spiel fortgesetzt.',
 };

@@ -58,6 +58,11 @@ export function formatStockCardsAria(locale: Locale, count: number): string {
   return pluralize(count, m.stockCardsSingular, m.stockCardsPlural);
 }
 
+export function formatPlayedGames(locale: Locale, count: number): string {
+  const m = getMessages(locale);
+  return pluralize(count, m.playedGamesSingular, m.playedGamesPlural);
+}
+
 export function formatSuitName(locale: Locale, suit: Suit): string {
   const m = getMessages(locale);
   switch (suit) {
@@ -118,6 +123,7 @@ export interface I18nController {
   t<K extends keyof Messages>(key: K, params?: Record<string, string | number>): string;
   moves(count: number): string;
   stockCards(count: number): string;
+  playedGames(count: number): string;
   cardName(card: number): string;
   suitName(suit: Suit): string;
   levelName(level: number): string;
@@ -142,6 +148,9 @@ export function createI18n(initialLocale: Locale): I18nController {
     },
     stockCards(count) {
       return formatStockCardsAria(locale, count);
+    },
+    playedGames(count) {
+      return formatPlayedGames(locale, count);
     },
     cardName(card) {
       return formatCardName(locale, card);

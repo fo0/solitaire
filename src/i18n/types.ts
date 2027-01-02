@@ -14,9 +14,16 @@ export interface Messages {
   hudPassesTitle: string;
   btnHint: string;
   btnUndo: string;
+  btnPauseLabel: string;
+  btnResumeLabel: string;
   btnInstall: string;
   btnMenu: string;
   menuUpdateBadgeLabel: string;
+
+  // Pause overlay
+  pauseTitle: string;
+  pauseBody: string;
+  btnResume: string;
 
   // Board & cards
   boardAriaLabel: string;
@@ -102,6 +109,12 @@ export interface Messages {
   settingsAnimationsLabel: string;
   settingsAnimationsReduced: string;
   settingsAnimationsFull: string;
+  settingsSectionGameplay: string;
+  settingsTapToMoveLabel: string;
+  settingsAutoFoundationLabel: string;
+  settingsLeftHandedLabel: string;
+  settingsToggleOn: string;
+  settingsToggleOff: string;
   settingsSectionBackup: string;
   settingsBackupHint: string;
   btnExportBackup: string;
@@ -118,6 +131,21 @@ export interface Messages {
   howToPlayControlMouse: string;
   howToPlayControlTouch: string;
   howToPlayControlKeyboard: string;
+  howToPlayShortcutsHeading: string;
+  shortcutUndoKey: string;
+  shortcutUndoDesc: string;
+  shortcutHintKey: string;
+  shortcutHintDesc: string;
+  shortcutPauseKey: string;
+  shortcutPauseDesc: string;
+  shortcutDrawKey: string;
+  shortcutDrawDesc: string;
+  shortcutAutoCompleteKey: string;
+  shortcutAutoCompleteDesc: string;
+  shortcutMenuKey: string;
+  shortcutMenuDesc: string;
+  shortcutEscapeKey: string;
+  shortcutEscapeDesc: string;
   btnHowToPlayDone: string;
 
   // Confirmations
@@ -138,6 +166,8 @@ export interface Messages {
   confirmImportTitle: string;
   confirmImportBody: string;
   confirmImportSummary: string;
+  playedGamesSingular: string;
+  playedGamesPlural: string;
   btnConfirmImport: string;
 
   // End-of-game & stuck dialogs
@@ -182,4 +212,6 @@ export interface Messages {
   srWon: string;
   srStuck: string;
   srLost: string;
+  srPaused: string;
+  srResumed: string;
 }
