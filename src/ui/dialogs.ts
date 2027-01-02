@@ -21,6 +21,7 @@ export interface UpdateViewState {
   status: UpdateStatus;
   availableVersion: string | null;
   availableNotes: string[];
+  autoPromptEligible: boolean;
 }
 
 export interface InstallViewState {
@@ -76,6 +77,7 @@ export interface DialogCallbacks {
   onInstallClick(): void;
   onCheckUpdates(): void;
   onApplyUpdate(): void;
+  onDismissUpdatePrompt(): void;
 }
 
 export type ActiveDialogKind =
@@ -84,6 +86,7 @@ export type ActiveDialogKind =
   | 'settings'
   | 'stats'
   | 'how-to-play'
+  | 'update-prompt'
   | 'confirm-restart'
   | 'confirm-give-up'
   | 'confirm-delete-profile'
@@ -123,6 +126,8 @@ export interface DialogManager {
     currentLevel: number,
   ): void;
   openHowToPlay(openedFromMenu: boolean): void;
+  openUpdatePrompt(updateState: UpdateViewState): void;
+  refreshUpdatePrompt(updateState: UpdateViewState): void;
   openConfirmRestart(movesMade: number): void;
   openConfirmGiveUp(isDaily?: boolean): void;
   openConfirmDeleteProfile(): void;
@@ -177,6 +182,7 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
     kind === 'settings' ||
     kind === 'stats' ||
     kind === 'how-to-play' ||
+    kind === 'update-prompt' ||
     kind === 'confirm-restart' ||
     kind === 'confirm-give-up' ||
     kind === 'confirm-delete-profile' ||
@@ -217,6 +223,8 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
       callbacks.onCloseStats(false);
     } else if (activeDialog === 'how-to-play') {
       callbacks.onCloseHowToPlay(howToPlayFromMenu);
+    } else if (activeDialog === 'update-prompt') {
+      callbacks.onDismissUpdatePrompt();
     } else if (activeDialog === 'confirm-restart') {
       callbacks.onCancelRestart();
     } else if (activeDialog === 'confirm-give-up') {
@@ -966,6 +974,53 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
     return panel;
   }
 
+  function buildUpdatePromptPanel(updateState: UpdateViewState): HTMLElement {
+    const panel = el('div', 'dialog-panel');
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    panel.setAttribute('aria-labelledby', 'update-prompt-dialog-title');
+    panel.dataset.testid = 'dialog-update-prompt';
+
+    const header = el('div', 'dialog-header');
+    const title = el('h2', 'dialog-title', i18n.t('updatePromptTitle'));
+    title.id = 'update-prompt-dialog-title';
+    header.appendChild(title);
+    panel.appendChild(header);
+
+    const body = el('div', 'dialog-body');
+    const message = updateState.availableVersion
+      ? i18n.t('updatePromptBody', { version: updateState.availableVersion })
+      : i18n.t('updatePromptBodyFallback');
+    body.appendChild(el('p', undefined, message));
+
+    if (updateState.availableNotes.length > 0) {
+      const ul = el('ul', 'update-notes');
+      for (const note of updateState.availableNotes) {
+        ul.appendChild(el('li', undefined, note));
+      }
+      body.appendChild(ul);
+    }
+
+    body.appendChild(el('p', 'install-hint', i18n.t('updatePromptProgressHint')));
+    panel.appendChild(body);
+
+    const actions = el('div', 'dialog-actions');
+    const laterBtn = el('button', 'btn', i18n.t('btnUpdatePromptLater'));
+    laterBtn.type = 'button';
+    laterBtn.dataset.testid = 'btn-update-prompt-later';
+    laterBtn.addEventListener('click', () => callbacks.onDismissUpdatePrompt());
+
+    const installBtn = el('button', 'btn btn-primary', i18n.t('btnUpdatePromptInstall'));
+    installBtn.type = 'button';
+    installBtn.dataset.testid = 'btn-update-prompt-install';
+    installBtn.addEventListener('click', () => callbacks.onApplyUpdate());
+
+    actions.append(laterBtn, installBtn);
+    panel.appendChild(actions);
+
+    return panel;
+  }
+
   return {
     root,
     toastContainer,
@@ -1035,6 +1090,25 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
       howToPlayFromMenu = openedFromMenu;
       const panel = buildHowToPlayPanel();
       showPanel('how-to-play', panel, '[data-testid="btn-tutorial-close"]');
+    },
+
+    openUpdatePrompt(updateState) {
+      const panel = buildUpdatePromptPanel(updateState);
+      showPanel('update-prompt', panel, '[data-testid="btn-update-prompt-install"]');
+    },
+
+    refreshUpdatePrompt(updateState) {
+      if (activeDialog !== 'update-prompt') return;
+      const prevTestId =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement.dataset.testid
+          : undefined;
+      const panel = buildUpdatePromptPanel(updateState);
+      backdrop.innerHTML = '';
+      backdrop.appendChild(panel);
+      if (prevTestId) {
+        panel.querySelector<HTMLElement>(`[data-testid="${prevTestId}"]`)?.focus();
+      }
     },
 
     openConfirmRestart(movesMade) {
@@ -1477,6 +1551,8 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
         callbacks.onCloseStats(false);
       } else if (activeDialog === 'how-to-play') {
         callbacks.onCloseHowToPlay(howToPlayFromMenu);
+      } else if (activeDialog === 'update-prompt') {
+        callbacks.onDismissUpdatePrompt();
       } else if (activeDialog === 'confirm-restart') {
         callbacks.onCancelRestart();
       } else if (activeDialog === 'confirm-give-up') {

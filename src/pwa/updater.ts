@@ -1,15 +1,18 @@
 import { registerSW } from 'virtual:pwa-register';
 import { UPDATED_FROM_KEY } from '../storage/save';
 import type { UpdateStatus, UpdateViewState } from '../ui/dialogs';
+import { clearStaleDismissedUpdateVersion } from './updatePrompt';
 
 interface VersionPayload {
   version: string;
   notes: string[];
 }
 
+export type UpdateCheckSource = 'startup' | 'visibility' | 'hourly' | 'manual';
+
 export interface UpdateController {
   getState(): UpdateViewState;
-  checkForUpdates(force?: boolean): Promise<void>;
+  checkForUpdates(force?: boolean, source?: UpdateCheckSource): Promise<void>;
   applyUpdate(saveBeforeReload: () => void): Promise<void>;
   consumeJustUpdatedVersion(): string | null;
   subscribe(listener: (state: UpdateViewState) => void): () => void;
@@ -63,13 +66,17 @@ export function createUpdateController(): UpdateController {
   const installedVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0';
   const versionUrl = `${import.meta.env.BASE_URL}version.json`;
 
+  clearStaleDismissedUpdateVersion(window.localStorage, installedVersion);
+
   let status: UpdateStatus = 'checking';
   let availableVersion: string | null = null;
   let availableNotes: string[] = [];
+  let autoPromptEligible = false;
   let registration: ServiceWorkerRegistration | undefined;
   let swUpdateReady = false;
   let lastCheckAt = 0;
   let checkInFlight: Promise<void> | null = null;
+  let activeCheckSource: UpdateCheckSource | null = null;
   const listeners = new Set<(state: UpdateViewState) => void>();
 
   const getState = (): UpdateViewState => ({
@@ -77,6 +84,7 @@ export function createUpdateController(): UpdateController {
     status,
     availableVersion,
     availableNotes,
+    autoPromptEligible,
   });
 
   const notify = (): void => {
@@ -101,10 +109,12 @@ export function createUpdateController(): UpdateController {
     immediate: true,
     onNeedRefresh() {
       swUpdateReady = true;
+      const eligible = activeCheckSource !== 'hourly' && activeCheckSource !== 'manual';
       void fetchRemoteVersion().then((remote) => {
         availableVersion = remote?.version ?? availableVersion;
         availableNotes = remote?.notes ?? availableNotes;
         status = 'available';
+        autoPromptEligible = eligible;
         notify();
       });
     },
@@ -113,19 +123,22 @@ export function createUpdateController(): UpdateController {
       if (reg?.waiting) {
         swUpdateReady = true;
       }
-      void checkForUpdates(true);
+      void checkForUpdates(true, 'startup');
     },
     onRegisterError() {
       // Service worker unavailable; version check still runs
     },
   });
 
-  const runCheck = async (): Promise<void> => {
+  const runCheck = async (source: UpdateCheckSource): Promise<void> => {
+    const eligibleForSource = source === 'startup' || source === 'visibility';
     status = 'checking';
+    autoPromptEligible = false;
     notify();
 
     if (!navigator.onLine) {
       status = swUpdateReady ? 'available' : 'offline';
+      autoPromptEligible = swUpdateReady ? eligibleForSource : false;
       notify();
       return;
     }
@@ -135,6 +148,7 @@ export function createUpdateController(): UpdateController {
 
     if (!remote) {
       status = swUpdateReady ? 'available' : 'offline';
+      autoPromptEligible = swUpdateReady ? eligibleForSource : false;
       notify();
       return;
     }
@@ -160,6 +174,7 @@ export function createUpdateController(): UpdateController {
       availableVersion = remote.version;
       availableNotes = remote.notes;
       status = 'available';
+      autoPromptEligible = eligibleForSource;
       notify();
       return;
     }
@@ -167,18 +182,24 @@ export function createUpdateController(): UpdateController {
     availableVersion = null;
     availableNotes = [];
     status = 'up-to-date';
+    autoPromptEligible = false;
     notify();
   };
 
-  const checkForUpdates = async (force = false): Promise<void> => {
+  const checkForUpdates = async (
+    force = false,
+    source: UpdateCheckSource = 'manual',
+  ): Promise<void> => {
     if (!force && lastCheckAt > 0 && Date.now() - lastCheckAt < FOCUS_THROTTLE_MS) {
       return;
     }
     if (checkInFlight) {
       return checkInFlight;
     }
-    checkInFlight = runCheck().finally(() => {
+    activeCheckSource = source;
+    checkInFlight = runCheck(source).finally(() => {
       checkInFlight = null;
+      activeCheckSource = null;
     });
     return checkInFlight;
   };
@@ -217,19 +238,19 @@ export function createUpdateController(): UpdateController {
   // Visibility return check (throttled to at most once every 10 minutes)
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
-      void checkForUpdates(false);
+      void checkForUpdates(false, 'visibility');
     }
   });
 
   // Hourly automatic update check
   window.setInterval(() => {
-    void checkForUpdates(true);
+    void checkForUpdates(true, 'hourly');
   }, HOURLY_CHECK_MS);
 
   // Initial check fallback
   window.setTimeout(() => {
     if (lastCheckAt === 0 && !checkInFlight) {
-      void checkForUpdates(true);
+      void checkForUpdates(true, 'startup');
     }
   }, 1200);
 

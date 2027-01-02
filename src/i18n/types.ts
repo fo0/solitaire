@@ -92,6 +92,15 @@ export interface Messages {
   updateFallbackVersion: string;
   btnApplyUpdate: string;
   btnCheckUpdates: string;
+
+  // Update prompt dialog
+  updatePromptTitle: string;
+  updatePromptBody: string;
+  updatePromptBodyFallback: string;
+  updatePromptProgressHint: string;
+  btnUpdatePromptInstall: string;
+  btnUpdatePromptLater: string;
+
   menuSectionStats: string;
   statsTitle: string;
   statsSectionOverview: string;

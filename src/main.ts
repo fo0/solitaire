@@ -22,6 +22,12 @@ import { recordCampaignLoss, recordCampaignWin } from './game/stats';
 import { getRank, getSuit, type GameState, type HintMove } from './game/types';
 import { createI18n, resolveLocale } from './i18n';
 import { createInstallController } from './pwa/install';
+import {
+  getUpdatePromptVersionKey,
+  readDismissedUpdateVersion,
+  shouldShowUpdatePrompt,
+  writeDismissedUpdateVersion,
+} from './pwa/updatePrompt';
 import { createUpdateController } from './pwa/updater';
 import {
   applySettingsPatch,
@@ -41,7 +47,12 @@ import {
   type ThemeSetting,
 } from './storage/save';
 import { createBoardView } from './ui/board';
-import { createDialogManager, type ImportPreviewInfo, type MenuDailyInfo } from './ui/dialogs';
+import {
+  createDialogManager,
+  type ImportPreviewInfo,
+  type MenuDailyInfo,
+  type UpdateViewState,
+} from './ui/dialogs';
 import { formatDuration } from './ui/format';
 
 function isReducedMotionActive(setting: AnimationSetting): boolean {
@@ -94,6 +105,7 @@ function bootstrap(): void {
   let persistRequested = false;
   let pendingImportProfile: SaveProfile | null = null;
   let lastAnnouncement = '';
+  const sessionDismissedVersions = new Set<string>();
 
   const installController = createInstallController();
   const updateController = createUpdateController();
@@ -1014,12 +1026,18 @@ function bootstrap(): void {
       void installController.triggerInstall();
     },
     onCheckUpdates() {
-      void updateController.checkForUpdates(true);
+      void updateController.checkForUpdates(true, 'manual');
     },
     onApplyUpdate() {
       void updateController.applyUpdate(() => {
         persistNow();
       });
+    },
+    onDismissUpdatePrompt() {
+      const versionKey = getUpdatePromptVersionKey(updateController.getState().availableVersion);
+      sessionDismissedVersions.add(versionKey);
+      writeDismissedUpdateVersion(window.localStorage, versionKey);
+      dialogs.closeAll();
     },
   });
 
@@ -1092,14 +1110,39 @@ function bootstrap(): void {
     );
   });
 
-  updateController.subscribe(() => {
+  function maybeShowOrRefreshUpdatePrompt(updateState: UpdateViewState): void {
+    const activeDialog = dialogs.getActiveDialog();
+    if (activeDialog === 'update-prompt') {
+      if (updateState.status === 'available') {
+        dialogs.refreshUpdatePrompt(updateState);
+      } else if (updateState.status !== 'checking') {
+        dialogs.closeAll();
+      }
+      return;
+    }
+    if (activeDialog !== null || paused || autoCompleting) {
+      return;
+    }
+    if (
+      shouldShowUpdatePrompt(
+        updateState,
+        readDismissedUpdateVersion(window.localStorage),
+        sessionDismissedVersions,
+      )
+    ) {
+      dialogs.openUpdatePrompt(updateState);
+    }
+  }
+
+  updateController.subscribe((updateState) => {
     renderHud();
     dialogs.refreshMenu(
       profile.game,
       getMenuDailyInfo(),
       installController.getState(),
-      updateController.getState(),
+      updateState,
     );
+    maybeShowOrRefreshUpdatePrompt(updateState);
   });
 
   window.addEventListener('languagechange', () => {
@@ -1122,6 +1165,8 @@ function bootstrap(): void {
           profile.daily,
           profile.currentLevel,
         );
+      } else if (dialogs.getActiveDialog() === 'update-prompt') {
+        dialogs.refreshUpdatePrompt(updateController.getState());
       }
     }
   });
@@ -1342,6 +1387,8 @@ function bootstrap(): void {
     saveProfile(profile);
     dialogs.openHowToPlay(false);
   }
+
+  maybeShowOrRefreshUpdatePrompt(updateController.getState());
 }
 
 bootstrap();

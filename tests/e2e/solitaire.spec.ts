@@ -489,9 +489,23 @@ test.describe('Klondike Solitaire E2E', () => {
       );
       await expect(page.getByTestId('btn-apply-update')).toBeVisible();
       await expect(page.getByTestId('menu-update-badge')).toBeVisible();
+      await expect(page.getByTestId('dialog-update-prompt')).toHaveCount(0);
 
-      // Plain reload without clicking "Jetzt aktualisieren" must NOT activate Build B
+      // First reload: centered update popup appears once on page entry; "Später" dismisses it while keeping badge
       await page.reload({ waitUntil: 'networkidle' });
+      const updatePrompt = page.getByTestId('dialog-update-prompt');
+      await expect(updatePrompt).toBeVisible({ timeout: 15_000 });
+      await expect(updatePrompt).toContainText('9.9.9');
+      await expect(updatePrompt).toContainText('Playwright Update-Test erfolgreich');
+      await page.getByTestId('btn-update-prompt-later').click();
+      await expect(updatePrompt).toHaveCount(0);
+      await expect(page.getByTestId('menu-update-badge')).toBeVisible();
+
+      // Second reload: popup must NOT appear again (one-time dismissal), Build B still not active until Menu click
+      await page.reload({ waitUntil: 'networkidle' });
+      await expect(page.getByTestId('menu-update-badge')).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId('dialog-update-prompt')).toHaveCount(0);
+
       await page.getByTestId('btn-menu').click();
       await expect(page.getByTestId('installed-version')).toContainText(pkgVersion);
       await expect(page.getByTestId('btn-apply-update')).toBeVisible({ timeout: 15_000 });
@@ -500,6 +514,82 @@ test.describe('Klondike Solitaire E2E', () => {
       await Promise.all([
         page.waitForEvent('load'),
         page.getByTestId('btn-apply-update').click(),
+      ]);
+
+      await expect(page.locator('.toast-container')).toContainText('Aktualisiert auf Version 9.9.9');
+      await expect(page.getByTestId('hud-moves')).toHaveText('2 Züge');
+
+      await page.getByTestId('btn-menu').click();
+      await expect(page.getByTestId('installed-version')).toContainText('9.9.9');
+    } finally {
+      await context.close();
+      await server.close();
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
+
+  test('installs Build B directly via the centered update popup and preserves game state', async ({
+    browser,
+  }) => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'solitaire-update-popup-e2e-'));
+    const buildADir = path.join(tmpBase, 'build-a');
+    const buildBDir = path.join(tmpBase, 'build-b');
+    fs.cpSync(path.resolve(process.cwd(), 'dist'), buildADir, { recursive: true });
+
+    const buildResult = spawnSync(
+      process.execPath,
+      [path.resolve(process.cwd(), 'node_modules/vite/bin/vite.js'), 'build', '--outDir', buildBDir],
+      {
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          SOLITAIRE_BUILD_VERSION: '9.9.9',
+          SOLITAIRE_BUILD_NOTES: JSON.stringify(['Playwright Update-Test erfolgreich']),
+        },
+        encoding: 'utf8',
+      },
+    );
+    expect(buildResult.status, buildResult.stderr).toBe(0);
+
+    const server = await startSwitchableServer(buildADir);
+    const context = await browser.newContext({
+      viewport: { width: 1366, height: 650 },
+      locale: 'de-DE',
+    });
+    const page = await context.newPage();
+
+    try {
+      const url = `http://127.0.0.1:${server.port}/solitaire/`;
+      const profile = makeSaveProfile(createGame(1, 69));
+      await page.goto(`${url}favicon.svg`);
+      await page.evaluate(
+        ({ key, payload }) => {
+          window.localStorage.setItem(key, JSON.stringify(payload));
+        },
+        { key: SAVE_KEY, payload: profile },
+      );
+
+      await page.goto(url, { waitUntil: 'networkidle' });
+      await waitForSwController(page);
+
+      // Play 2 moves in Build A
+      await playUiMove(page, 'T3T2:1');
+      await playUiMove(page, 'T5T3:1');
+      await expect(page.getByTestId('hud-moves')).toHaveText('2 Züge');
+
+      // Switch server to Build B and reload with fresh dismissal state
+      server.setDir(buildBDir);
+      await page.reload({ waitUntil: 'networkidle' });
+
+      const updatePrompt = page.getByTestId('dialog-update-prompt');
+      await expect(updatePrompt).toBeVisible({ timeout: 15_000 });
+      await expect(updatePrompt).toContainText('9.9.9');
+      await expect(updatePrompt).toContainText('Playwright Update-Test erfolgreich');
+
+      // Click "Jetzt installieren" directly in the popup -> activates Build B, shows toast, preserves moves
+      await Promise.all([
+        page.waitForEvent('load'),
+        page.getByTestId('btn-update-prompt-install').click(),
       ]);
 
       await expect(page.locator('.toast-container')).toContainText('Aktualisiert auf Version 9.9.9');

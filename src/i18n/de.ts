@@ -93,6 +93,16 @@ export const de: Messages = {
   updateFallbackVersion: 'neu',
   btnApplyUpdate: 'Jetzt aktualisieren',
   btnCheckUpdates: 'Nach Updates suchen',
+
+  // Update prompt dialog
+  updatePromptTitle: 'Neue Version verfügbar',
+  updatePromptBody: 'Version {version} ist verfügbar. Möchtest du sie jetzt installieren?',
+  updatePromptBodyFallback:
+    'Eine neue Version ist verfügbar. Möchtest du sie jetzt installieren?',
+  updatePromptProgressHint: 'Dein aktueller Spielstand bleibt erhalten.',
+  btnUpdatePromptInstall: 'Jetzt installieren',
+  btnUpdatePromptLater: 'Später',
+
   menuSectionStats: 'Statistik',
   statsTitle: 'Statistik',
   statsSectionOverview: 'Gesamtübersicht',

@@ -26,6 +26,7 @@ export const SOLITAIRE_PREFIX = 'solitaire:';
 export const SAVE_KEY = 'solitaire:save';
 export const BROKEN_SAVE_KEY = 'solitaire:save-broken';
 export const UPDATED_FROM_KEY = 'solitaire:updated-from';
+export const UPDATE_PROMPT_DISMISSED_KEY = 'solitaire:update-prompt-dismissed';
 export const CURRENT_SCHEMA = 2;
 
 const MAX_BACKUP_BYTES = 5 * 1024 * 1024;
