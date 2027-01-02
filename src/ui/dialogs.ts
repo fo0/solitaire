@@ -455,37 +455,56 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
     langSec.appendChild(langRow);
     body.appendChild(langSec);
 
+    const buildToggleRow = (
+      id: string,
+      testId: string,
+      labelText: string,
+      checked: boolean,
+      onText: string,
+      offText: string,
+      onClick: () => void,
+    ): HTMLElement => {
+      const row = el('div', 'setting-row');
+      const label = el('span', 'setting-label', labelText);
+      label.id = `${id}-label`;
+
+      const sw = el('button', 'toggle-switch');
+      sw.type = 'button';
+      sw.dataset.testid = testId;
+      sw.setAttribute('role', 'switch');
+      sw.setAttribute('aria-labelledby', `${id}-label`);
+      sw.setAttribute('aria-checked', checked ? 'true' : 'false');
+      if (checked) sw.classList.add('checked');
+
+      const thumb = el('span', 'toggle-thumb');
+      thumb.setAttribute('aria-hidden', 'true');
+      const stateText = el('span', 'toggle-text', checked ? onText : offText);
+      sw.append(thumb, stateText);
+      sw.addEventListener('click', onClick);
+
+      row.append(label, sw);
+      return row;
+    };
+
     // Sound section
     const soundSec = el('div', 'dialog-section');
     soundSec.appendChild(el('h3', undefined, i18n.t('settingsSectionAudio')));
 
-    const soundToggleRow = el('div', 'setting-row');
-    const soundLabel = el('span', 'setting-label', i18n.t('settingsSoundLabel'));
-    soundLabel.id = 'setting-sound-label';
-
-    const soundSwitch = el('button', 'toggle-switch');
-    soundSwitch.type = 'button';
-    soundSwitch.dataset.testid = 'setting-sound-toggle';
-    soundSwitch.setAttribute('role', 'switch');
-    soundSwitch.setAttribute('aria-labelledby', 'setting-sound-label');
-    soundSwitch.setAttribute('aria-checked', settings.soundEnabled ? 'true' : 'false');
-    if (settings.soundEnabled) soundSwitch.classList.add('checked');
-
-    const thumb = el('span', 'toggle-thumb');
-    thumb.setAttribute('aria-hidden', 'true');
-    const stateText = el(
-      'span',
-      'toggle-text',
-      settings.soundEnabled ? i18n.t('settingsSoundOn') : i18n.t('settingsSoundOff'),
+    soundSec.appendChild(
+      buildToggleRow(
+        'setting-sound',
+        'setting-sound-toggle',
+        i18n.t('settingsSoundLabel'),
+        settings.soundEnabled,
+        i18n.t('settingsSoundOn'),
+        i18n.t('settingsSoundOff'),
+        () => {
+          const next = !settings.soundEnabled;
+          callbacks.onUpdateSettings({ soundEnabled: next });
+          if (next) callbacks.onVolumePreview();
+        },
+      ),
     );
-    soundSwitch.append(thumb, stateText);
-    soundSwitch.addEventListener('click', () => {
-      const next = !settings.soundEnabled;
-      callbacks.onUpdateSettings({ soundEnabled: next });
-      if (next) callbacks.onVolumePreview();
-    });
-    soundToggleRow.append(soundLabel, soundSwitch);
-    soundSec.appendChild(soundToggleRow);
 
     const volumeRow = el('div', 'setting-row setting-row-volume');
     const volumeLabel = el('label', 'setting-label', i18n.t('settingsVolumeLabel'));
@@ -547,6 +566,54 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
     animRow.append(animLabel, animSelect);
     animSec.appendChild(animRow);
     body.appendChild(animSec);
+
+    // Gameplay comfort section
+    const gameplaySec = el('div', 'dialog-section');
+    gameplaySec.appendChild(el('h3', undefined, i18n.t('settingsSectionGameplay')));
+
+    gameplaySec.appendChild(
+      buildToggleRow(
+        'setting-tap-to-move',
+        'setting-tap-to-move',
+        i18n.t('settingsTapToMoveLabel'),
+        settings.tapToMove,
+        i18n.t('settingsToggleOn'),
+        i18n.t('settingsToggleOff'),
+        () => {
+          callbacks.onUpdateSettings({ tapToMove: !settings.tapToMove });
+        },
+      ),
+    );
+
+    gameplaySec.appendChild(
+      buildToggleRow(
+        'setting-auto-foundation',
+        'setting-auto-foundation',
+        i18n.t('settingsAutoFoundationLabel'),
+        settings.autoFoundation,
+        i18n.t('settingsToggleOn'),
+        i18n.t('settingsToggleOff'),
+        () => {
+          callbacks.onUpdateSettings({ autoFoundation: !settings.autoFoundation });
+        },
+      ),
+    );
+
+    gameplaySec.appendChild(
+      buildToggleRow(
+        'setting-left-handed',
+        'setting-left-handed',
+        i18n.t('settingsLeftHandedLabel'),
+        settings.leftHanded,
+        i18n.t('settingsToggleOn'),
+        i18n.t('settingsToggleOff'),
+        () => {
+          callbacks.onUpdateSettings({ leftHanded: !settings.leftHanded });
+        },
+      ),
+    );
+
+    body.appendChild(gameplaySec);
 
     // Backup export / import section
     const backupSec = el('div', 'dialog-section');
@@ -632,6 +699,26 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
     }
     controlsSec.appendChild(controlsList);
     body.appendChild(controlsSec);
+
+    const shortcutsSec = el('div', 'dialog-section');
+    shortcutsSec.appendChild(el('h3', undefined, i18n.t('howToPlayShortcutsHeading')));
+    const shortcutsList = el('dl', 'shortcuts-grid');
+    for (const [keyMsg, descMsg] of [
+      ['shortcutUndoKey', 'shortcutUndoDesc'],
+      ['shortcutHintKey', 'shortcutHintDesc'],
+      ['shortcutPauseKey', 'shortcutPauseDesc'],
+      ['shortcutDrawKey', 'shortcutDrawDesc'],
+      ['shortcutAutoCompleteKey', 'shortcutAutoCompleteDesc'],
+      ['shortcutMenuKey', 'shortcutMenuDesc'],
+      ['shortcutEscapeKey', 'shortcutEscapeDesc'],
+    ] as const) {
+      const dt = el('dt', 'shortcut-key-cell');
+      dt.appendChild(el('kbd', 'shortcut-kbd', i18n.t(keyMsg)));
+      const dd = el('dd', 'shortcut-desc-cell', i18n.t(descMsg));
+      shortcutsList.append(dt, dd);
+    }
+    shortcutsSec.appendChild(shortcutsList);
+    body.appendChild(shortcutsSec);
 
     panel.appendChild(body);
 
@@ -828,7 +915,7 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
         i18n.t('confirmImportSummary', {
           level: preview.level,
           moves: i18n.moves(preview.moves),
-          played: preview.totalPlayed,
+          played: i18n.playedGames(preview.totalPlayed),
         }),
       );
       body.appendChild(summary);

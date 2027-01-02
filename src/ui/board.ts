@@ -1,3 +1,4 @@
+import { findBestTapMove } from '../game/autoMove';
 import {
   canAutoComplete,
   canDrawStock,
@@ -24,22 +25,32 @@ export type SelectionSource =
 export interface BoardCallbacks {
   i18n: I18nController;
   isReducedMotion(): boolean;
+  isTapToMove(): boolean;
   onStockClick(): void;
   onWasteToFoundation(): void;
   onWasteToTableau(toCol: number): void;
   onTableauToFoundation(fromCol: number): void;
   onTableauToTableau(fromCol: number, cardIndex: number, toCol: number): void;
   onAutoComplete(): void;
+  onResume(): void;
   onInvalidDrop(): void;
   onSelectionChange?(selectedCard: number | null): void;
 }
 
+export interface BoardRenderOptions {
+  autoCompleting: boolean;
+  paused: boolean;
+  leftHanded: boolean;
+}
+
 export interface BoardView {
   readonly viewport: HTMLElement;
-  render(state: GameState, hint: HintMove | null, autoCompleting: boolean): void;
+  render(state: GameState, hint: HintMove | null, options: BoardRenderOptions): void;
   clearSelection(): void;
   hasSelection(): boolean;
   recalculateLayout(): void;
+  focusResumeButton(): void;
+  isBackgroundElement(target: EventTarget | null): boolean;
 }
 
 interface DropZone {
@@ -49,20 +60,38 @@ interface DropZone {
   element: HTMLElement;
 }
 
-const DRAG_THRESHOLD_PX = 6;
+const DRAG_THRESHOLD_PX = 4;
+const DROP_ZONE_PADDING_PX = 14;
 const DOUBLE_CLICK_MS = 380;
 
 function cardImgUrl(assetName: string): string {
   return `${import.meta.env.BASE_URL}cards/${assetName}.webp`;
 }
 
-function overlapArea(
-  a: { left: number; top: number; right: number; bottom: number },
-  b: DOMRect,
-): number {
+interface RectLike {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+function overlapArea(a: RectLike, b: RectLike): number {
   const x = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
   const y = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
   return x * y;
+}
+
+function expandRect(rect: DOMRect, pad: number): RectLike {
+  return {
+    left: rect.left - pad,
+    top: rect.top - pad,
+    right: rect.right + pad,
+    bottom: rect.bottom + pad,
+  };
+}
+
+function pointInRect(x: number, y: number, rect: RectLike): boolean {
+  return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
 }
 
 export function createBoardView(callbacks: BoardCallbacks): BoardView {
@@ -74,7 +103,32 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
 
   const boardEl = document.createElement('div');
   boardEl.className = 'board';
-  viewport.appendChild(boardEl);
+
+  const pauseOverlay = document.createElement('div');
+  pauseOverlay.className = 'pause-overlay';
+  pauseOverlay.dataset.testid = 'pause-overlay';
+  pauseOverlay.setAttribute('role', 'region');
+  pauseOverlay.hidden = true;
+
+  const pauseCard = document.createElement('div');
+  pauseCard.className = 'pause-card';
+
+  const pauseTitleEl = document.createElement('h2');
+  pauseTitleEl.className = 'pause-title';
+
+  const pauseBodyEl = document.createElement('p');
+  pauseBodyEl.className = 'pause-body';
+
+  const resumeBtn = document.createElement('button');
+  resumeBtn.type = 'button';
+  resumeBtn.className = 'btn btn-primary btn-resume';
+  resumeBtn.dataset.testid = 'btn-resume';
+  resumeBtn.addEventListener('click', () => callbacks.onResume());
+
+  pauseCard.append(pauseTitleEl, pauseBodyEl, resumeBtn);
+  pauseOverlay.appendChild(pauseCard);
+
+  viewport.append(boardEl, pauseOverlay);
 
   const topRow = document.createElement('div');
   topRow.className = 'top-row';
@@ -133,6 +187,8 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
   let currentState: GameState | null = null;
   let currentHint: HintMove | null = null;
   let isAutoCompleting = false;
+  let isPaused = false;
+  let isLeftHanded = false;
   let selection: SelectionSource | null = null;
   let layout: BoardLayoutMetrics = computeBoardLayout(1200, 580);
   let suppressClickUntil = 0;
@@ -140,7 +196,7 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
 
   // Click background clears selection
   viewport.addEventListener('click', (event) => {
-    if (Date.now() < suppressClickUntil) return;
+    if (isPaused || Date.now() < suppressClickUntil) return;
     if (
       event.target === viewport ||
       event.target === boardEl ||
@@ -157,7 +213,7 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
 
   // Stock click / keyboard
   const triggerStock = (): void => {
-    if (isAutoCompleting || !currentState || currentState.status !== 'playing') return;
+    if (isPaused || isAutoCompleting || !currentState || currentState.status !== 'playing') return;
     selection = null;
     callbacks.onStockClick();
   };
@@ -176,7 +232,7 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
   // Foundation click / keyboard
   foundationEls.forEach((fEl, suitIndex) => {
     const activateFoundation = (): void => {
-      if (isAutoCompleting || !currentState || currentState.status !== 'playing') return;
+      if (isPaused || isAutoCompleting || !currentState || currentState.status !== 'playing') return;
       if (!selection) return;
       if (selection.kind === 'waste') {
         const top = currentState.waste[currentState.waste.length - 1];
@@ -299,8 +355,43 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
     return false;
   }
 
-  function handlePlayableCardActivate(source: SelectionSource): void {
-    if (isAutoCompleting || !currentState || currentState.status !== 'playing') return;
+  function triggerCardShake(cardEl: HTMLElement | undefined): void {
+    if (!cardEl || callbacks.isReducedMotion()) return;
+    cardEl.classList.remove('card-shake');
+    void cardEl.offsetWidth;
+    cardEl.classList.add('card-shake');
+    window.setTimeout(() => {
+      cardEl.classList.remove('card-shake');
+    }, 320);
+  }
+
+  function handlePlayableCardActivate(source: SelectionSource, cardEl?: HTMLElement): void {
+    if (isPaused || isAutoCompleting || !currentState || currentState.status !== 'playing') return;
+
+    if (callbacks.isTapToMove()) {
+      const hadSelection = selection !== null;
+      selection = null;
+      const best = findBestTapMove(currentState, source);
+      if (!best) {
+        if (hadSelection) {
+          renderNow();
+        }
+        triggerCardShake(cardEl);
+        callbacks.onInvalidDrop();
+        return;
+      }
+      lastClickInfo = null;
+      if (best.kind === 'waste-to-foundation') {
+        callbacks.onWasteToFoundation();
+      } else if (best.kind === 'waste-to-tableau') {
+        callbacks.onWasteToTableau(best.toCol);
+      } else if (best.kind === 'tableau-to-foundation') {
+        callbacks.onTableauToFoundation(best.fromCol);
+      } else {
+        callbacks.onTableauToTableau(best.fromCol, best.cardIndex, best.toCol);
+      }
+      return;
+    }
 
     const now = Date.now();
     const leadCard = getSourceCards(currentState, source)[0];
@@ -347,11 +438,22 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
     const zones: DropZone[] = [];
 
     if (valid.foundationSuit !== null) {
+      const fRects = foundationEls.map((el) => el.getBoundingClientRect());
+      const minLeft = Math.min(...fRects.map((r) => r.left));
+      const minTop = Math.min(...fRects.map((r) => r.top));
+      const maxRight = Math.max(...fRects.map((r) => r.right));
+      const maxBottom = Math.max(...fRects.map((r) => r.bottom));
+      const allFoundationsRect = new DOMRect(
+        minLeft,
+        minTop,
+        maxRight - minLeft,
+        maxBottom - minTop,
+      );
       const fEl = foundationEls[valid.foundationSuit]!;
       zones.push({
         kind: 'foundation',
         index: valid.foundationSuit,
-        rect: fEl.getBoundingClientRect(),
+        rect: allFoundationsRect,
         element: fEl,
       });
     }
@@ -384,7 +486,7 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
 
   function attachCardDrag(cardEl: HTMLElement, source: SelectionSource): void {
     cardEl.addEventListener('pointerdown', (downEvent) => {
-      if (isAutoCompleting || !currentState || currentState.status !== 'playing') return;
+      if (isPaused || isAutoCompleting || !currentState || currentState.status !== 'playing') return;
       if (downEvent.pointerType === 'mouse' && downEvent.button !== 0) return;
 
       const startX = downEvent.clientX;
@@ -393,6 +495,8 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
       const stateSnapshot = currentState;
 
       let isDragging = false;
+      let finished = false;
+      let hasCapture = false;
       let dragLayer: HTMLElement | null = null;
       let originX = 0;
       let originY = 0;
@@ -404,8 +508,26 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
       let lastX = 0;
       let lastY = 0;
 
+      const releaseCapture = (): void => {
+        if (!hasCapture) return;
+        hasCapture = false;
+        try {
+          if (cardEl.hasPointerCapture(pointerId)) {
+            cardEl.releasePointerCapture(pointerId);
+          }
+        } catch {
+          // Ignore synthetic/CDP pointer capture errors
+        }
+      };
+
       const startDrag = (): void => {
         isDragging = true;
+        try {
+          cardEl.setPointerCapture(pointerId);
+          hasCapture = true;
+        } catch {
+          hasCapture = false;
+        }
         const firstRect = cardEl.getBoundingClientRect();
         originX = firstRect.left;
         originY = firstRect.top;
@@ -441,6 +563,7 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
             'hint-source',
             'hint-target',
             'valid-target',
+            'card-shake',
           );
           clone.style.position = 'absolute';
           clone.style.left = `${rect.left - firstRect.left}px`;
@@ -466,7 +589,7 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
         pointerX: number,
         pointerY: number,
       ): DropZone | null => {
-        const dragRect = {
+        const dragRect: RectLike = {
           left: x,
           top: y,
           right: x + layout.cardW,
@@ -485,14 +608,29 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
 
         if (best) return best;
 
-        // Fallback: pointer directly inside a zone
+        // Fallback 1: pointer directly inside a zone
         for (const zone of dropZones) {
-          if (
-            pointerX >= zone.rect.left &&
-            pointerX <= zone.rect.right &&
-            pointerY >= zone.rect.top &&
-            pointerY <= zone.rect.bottom
-          ) {
+          if (pointInRect(pointerX, pointerY, zone.rect)) {
+            return zone;
+          }
+        }
+
+        // Fallback 2: generous padded tolerance around valid targets
+        let bestPadded: DropZone | null = null;
+        let bestPaddedArea = 0;
+        for (const zone of dropZones) {
+          const padded = expandRect(zone.rect, DROP_ZONE_PADDING_PX);
+          const area = overlapArea(dragRect, padded);
+          if (area > bestPaddedArea) {
+            bestPaddedArea = area;
+            bestPadded = zone;
+          }
+        }
+        if (bestPadded) return bestPadded;
+
+        for (const zone of dropZones) {
+          const padded = expandRect(zone.rect, DROP_ZONE_PADDING_PX);
+          if (pointInRect(pointerX, pointerY, padded)) {
             return zone;
           }
         }
@@ -501,7 +639,7 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
       };
 
       const onPointerMove = (moveEvent: PointerEvent): void => {
-        if (moveEvent.pointerId !== pointerId) return;
+        if (moveEvent.pointerId !== pointerId || finished) return;
         const dx = moveEvent.clientX - startX;
         const dy = moveEvent.clientY - startY;
 
@@ -528,6 +666,8 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
         window.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', onPointerUp);
         window.removeEventListener('pointercancel', onPointerCancel);
+        cardEl.removeEventListener('lostpointercapture', onLostPointerCapture);
+        releaseCapture();
       };
 
       const clearZoneHighlights = (): void => {
@@ -564,7 +704,8 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
       };
 
       const onPointerUp = (upEvent: PointerEvent): void => {
-        if (upEvent.pointerId !== pointerId) return;
+        if (upEvent.pointerId !== pointerId || finished) return;
+        finished = true;
         cleanupListeners();
         if (!isDragging) return;
 
@@ -597,7 +738,17 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
       };
 
       const onPointerCancel = (cancelEvent: PointerEvent): void => {
-        if (cancelEvent.pointerId !== pointerId) return;
+        if (cancelEvent.pointerId !== pointerId || finished) return;
+        finished = true;
+        cleanupListeners();
+        if (!isDragging) return;
+        suppressClickUntil = Date.now() + 250;
+        glideBackAndCleanup();
+      };
+
+      const onLostPointerCapture = (lostEvent: PointerEvent): void => {
+        if (lostEvent.pointerId !== pointerId || finished) return;
+        finished = true;
         cleanupListeners();
         if (!isDragging) return;
         suppressClickUntil = Date.now() + 250;
@@ -607,6 +758,7 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
       window.addEventListener('pointermove', onPointerMove);
       window.addEventListener('pointerup', onPointerUp);
       window.addEventListener('pointercancel', onPointerCancel);
+      cardEl.addEventListener('lostpointercapture', onLostPointerCapture);
     });
   }
 
@@ -652,6 +804,18 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
 
     viewport.setAttribute('aria-label', i18n.t('boardAriaLabel'));
     autoCompleteBtn.textContent = i18n.t('btnAutoComplete');
+    topRow.classList.toggle('left-handed', isLeftHanded);
+
+    pauseOverlay.setAttribute('aria-label', i18n.t('pauseTitle'));
+    pauseTitleEl.textContent = i18n.t('pauseTitle');
+    pauseBodyEl.textContent = i18n.t('pauseBody');
+    resumeBtn.textContent = i18n.t('btnResume');
+    pauseOverlay.hidden = !isPaused;
+    boardEl.classList.toggle('is-paused', isPaused);
+    boardEl.setAttribute('aria-hidden', isPaused ? 'true' : 'false');
+    if ('inert' in boardEl) {
+      boardEl.inert = isPaused;
+    }
 
     // Validate selection still exists
     if (selection) {
@@ -724,7 +888,10 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
 
         const cardEl = document.createElement('div');
         cardEl.className = isTop ? 'card playable' : 'card';
-        cardEl.style.left = `${fanPos * layout.wasteFanOffset}px`;
+        const fanOffset = isLeftHanded
+          ? -fanPos * layout.wasteFanOffset
+          : fanPos * layout.wasteFanOffset;
+        cardEl.style.left = `${fanOffset}px`;
         cardEl.style.zIndex = String(fanPos + 1);
         cardEl.dataset.card = String(card);
 
@@ -762,12 +929,12 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
           cardEl.addEventListener('click', (event) => {
             event.stopPropagation();
             if (Date.now() < suppressClickUntil) return;
-            handlePlayableCardActivate(src);
+            handlePlayableCardActivate(src, cardEl);
           });
           cardEl.addEventListener('keydown', (event) => {
             if (event.key === 'Enter' || event.key === ' ') {
               event.preventDefault();
-              handlePlayableCardActivate(src);
+              handlePlayableCardActivate(src, cardEl);
             }
           });
         }
@@ -850,7 +1017,7 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
         }
 
         const activateEmpty = (): void => {
-          if (isAutoCompleting || !currentState || currentState.status !== 'playing') return;
+          if (isPaused || isAutoCompleting || !currentState || currentState.status !== 'playing') return;
           if (!selection) return;
           if (!tryMoveSelectionToTableau(colIdx)) {
             callbacks.onInvalidDrop();
@@ -946,12 +1113,12 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
           cardEl.addEventListener('click', (event) => {
             event.stopPropagation();
             if (Date.now() < suppressClickUntil) return;
-            handlePlayableCardActivate(src);
+            handlePlayableCardActivate(src, cardEl);
           });
           cardEl.addEventListener('keydown', (event) => {
             if (event.key === 'Enter' || event.key === ' ') {
               event.preventDefault();
-              handlePlayableCardActivate(src);
+              handlePlayableCardActivate(src, cardEl);
             }
           });
         } else {
@@ -962,7 +1129,7 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
       });
     });
 
-    if (focusRestoreSelector) {
+    if (!isPaused && focusRestoreSelector) {
       boardEl.querySelector<HTMLElement>(focusRestoreSelector)?.focus();
     }
   }
@@ -980,10 +1147,12 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
   return {
     viewport,
 
-    render(state, hint, autoCompleting) {
+    render(state, hint, options) {
       currentState = state;
       currentHint = hint;
-      isAutoCompleting = autoCompleting;
+      isAutoCompleting = options.autoCompleting;
+      isPaused = options.paused;
+      isLeftHanded = options.leftHanded;
       applyLayoutVars();
       renderNow();
     },
@@ -1002,6 +1171,19 @@ export function createBoardView(callbacks: BoardCallbacks): BoardView {
     recalculateLayout() {
       applyLayoutVars();
       renderNow();
+    },
+
+    focusResumeButton() {
+      resumeBtn.focus();
+    },
+
+    isBackgroundElement(target) {
+      return (
+        target === viewport ||
+        target === boardEl ||
+        target === topRow ||
+        target === tableauRow
+      );
     },
   };
 }

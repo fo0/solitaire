@@ -1,5 +1,6 @@
 import './styles/main.css';
 import { createSoundController } from './audio/sound';
+import { findNextSafeFoundationMove } from './game/autoMove';
 import { MAX_LEVEL, pickNextSeed } from './game/levels';
 import {
   applyUndo,
@@ -53,6 +54,12 @@ function getTotalPlayed(profile: SaveProfile): number {
   return total;
 }
 
+function isFormControl(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || target.isContentEditable;
+}
+
 function bootstrap(): void {
   const appRoot = document.getElementById('app');
   if (!appRoot) return;
@@ -67,8 +74,10 @@ function bootstrap(): void {
   const sound = createSoundController(settings.soundEnabled, settings.soundVolume);
 
   let activeHint: HintMove | null = null;
+  let paused = false;
   let autoCompleting = false;
   let autoCompleteTimer: number | null = null;
+  let autoFoundationTimer: number | null = null;
   let timerAnchorMs: number | null =
     profile.game.status === 'playing' && !document.hidden ? Date.now() : null;
   let persistRequested = false;
@@ -148,6 +157,11 @@ function bootstrap(): void {
   undoBtn.className = 'btn';
   undoBtn.dataset.testid = 'btn-undo';
 
+  const pauseBtn = document.createElement('button');
+  pauseBtn.type = 'button';
+  pauseBtn.className = 'btn btn-pause';
+  pauseBtn.dataset.testid = 'btn-pause';
+
   const installTopBtn = document.createElement('button');
   installTopBtn.type = 'button';
   installTopBtn.className = 'btn btn-install';
@@ -169,11 +183,11 @@ function bootstrap(): void {
   menuBadge.hidden = true;
   menuBtn.append(menuLabel, menuBadge);
 
-  actionsGroup.append(hintBtn, undoBtn, installTopBtn, menuBtn);
+  actionsGroup.append(hintBtn, undoBtn, pauseBtn, installTopBtn, menuBtn);
   topbar.append(infoGroup, actionsGroup);
 
   function flushElapsedTime(): void {
-    if (profile.game.status !== 'playing' || document.hidden) {
+    if (paused || profile.game.status !== 'playing' || document.hidden) {
       timerAnchorMs = null;
       return;
     }
@@ -225,8 +239,140 @@ function bootstrap(): void {
     autoCompleting = false;
   }
 
+  function stopAutoFoundation(): void {
+    if (autoFoundationTimer !== null) {
+      window.clearTimeout(autoFoundationTimer);
+      autoFoundationTimer = null;
+    }
+  }
+
+  function pauseGame(): void {
+    if (paused || profile.game.status !== 'playing') return;
+    flushElapsedTime();
+    stopAutoComplete();
+    stopAutoFoundation();
+    paused = true;
+    timerAnchorMs = null;
+    board.clearSelection();
+    saveProfile(profile);
+    renderAll();
+    board.focusResumeButton();
+    announce(i18n.t('srPaused'));
+  }
+
+  function resumeGame(): void {
+    if (!paused) return;
+    paused = false;
+    if (profile.game.status === 'playing' && !document.hidden) {
+      timerAnchorMs = Date.now();
+    }
+    renderAll();
+    if (dialogs.getActiveDialog() === null) {
+      pauseBtn.focus();
+    }
+    announce(i18n.t('srResumed'));
+  }
+
+  function togglePause(): void {
+    if (paused) {
+      resumeGame();
+    } else {
+      pauseGame();
+    }
+  }
+
+  function scheduleAutoFoundation(): void {
+    stopAutoFoundation();
+    if (paused || autoCompleting || !settings.autoFoundation || profile.game.status !== 'playing') {
+      return;
+    }
+    if (!findNextSafeFoundationMove(profile.game)) return;
+
+    const executeOneSafeMove = (): boolean => {
+      if (paused || autoCompleting || !settings.autoFoundation || profile.game.status !== 'playing') {
+        return false;
+      }
+      const move = findNextSafeFoundationMove(profile.game);
+      if (!move) return false;
+
+      let card: number | undefined;
+      let next: GameState | null = null;
+      if (move.kind === 'waste') {
+        card = profile.game.waste[profile.game.waste.length - 1];
+        next = moveWasteToFoundation(profile.game);
+      } else {
+        const col = profile.game.tableau[move.col]!;
+        card = col[col.length - 1]?.card;
+        next = moveTableauToFoundation(profile.game, move.col);
+      }
+
+      if (!next || card === undefined) return false;
+
+      const prevStatus = profile.game.status;
+      flushElapsedTime();
+      next.elapsedMs = profile.game.elapsedMs;
+      profile.game = next;
+      activeHint = null;
+      recordStatsIfFinished();
+      if (profile.game.status !== 'playing') {
+        timerAnchorMs = null;
+      }
+      saveProfile(profile);
+      renderAll();
+      syncStatusDialogs();
+
+      if (profile.game.status === 'won') {
+        sound.play('win');
+        announce(i18n.t('srWon'));
+        return false;
+      }
+      sound.play('foundation', { rank: getRank(card) });
+      if (prevStatus !== profile.game.status) {
+        if (profile.game.status === 'stuck') {
+          announce(i18n.t('srStuck'));
+        } else if (profile.game.status === 'lost') {
+          announce(i18n.t('srLost'));
+        }
+        return false;
+      }
+      announce(
+        i18n.t('srMovedToFoundation', {
+          card: i18n.cardName(card),
+          suit: i18n.suitName(getSuit(card)),
+        }),
+      );
+      return true;
+    };
+
+    if (isReducedMotionActive(settings.animations)) {
+      let guard = 0;
+      while (guard < 52 && executeOneSafeMove()) {
+        guard += 1;
+      }
+      return;
+    }
+
+    const step = (): void => {
+      autoFoundationTimer = null;
+      if (!executeOneSafeMove()) return;
+      if (
+        !paused &&
+        !autoCompleting &&
+        settings.autoFoundation &&
+        profile.game.status === 'playing' &&
+        findNextSafeFoundationMove(profile.game)
+      ) {
+        autoFoundationTimer = window.setTimeout(step, 120);
+      }
+    };
+
+    autoFoundationTimer = window.setTimeout(step, 120);
+  }
+
   function startLevel(levelNumber: number, excludeSeed?: number): void {
     stopAutoComplete();
+    stopAutoFoundation();
+    paused = false;
     const clamped = Math.max(1, Math.min(MAX_LEVEL, levelNumber));
     profile.currentLevel = clamped;
     profile.highestLevel = Math.max(profile.highestLevel, clamped);
@@ -244,8 +390,12 @@ function bootstrap(): void {
     syncStatusDialogs();
   }
 
-  function applyNextState(next: GameState | null): boolean {
+  function applyNextState(
+    next: GameState | null,
+    options: { triggerAutoFoundation?: boolean } = {},
+  ): boolean {
     if (!next) return false;
+    stopAutoFoundation();
     const prevStatus = profile.game.status;
     flushElapsedTime();
     next.elapsedMs = profile.game.elapsedMs;
@@ -254,6 +404,7 @@ function bootstrap(): void {
     requestPersistentStorageOnce();
     recordStatsIfFinished();
     if (profile.game.status !== 'playing') {
+      paused = false;
       timerAnchorMs = null;
     }
     saveProfile(profile);
@@ -269,11 +420,16 @@ function bootstrap(): void {
         announce(i18n.t('srLost'));
       }
     }
+
+    if (options.triggerAutoFoundation && profile.game.status === 'playing') {
+      scheduleAutoFoundation();
+    }
     return true;
   }
 
   function runAutoComplete(): void {
-    if (autoCompleting || !canAutoComplete(profile.game)) return;
+    if (paused || autoCompleting || !canAutoComplete(profile.game)) return;
+    stopAutoFoundation();
     autoCompleting = true;
     activeHint = null;
     board.clearSelection();
@@ -350,34 +506,43 @@ function bootstrap(): void {
     );
   }
 
+  function triggerStockDraw(): void {
+    if (paused || autoCompleting || profile.game.status !== 'playing') return;
+    const prev = profile.game;
+    const wasDraw = canDrawStock(prev);
+    const next = drawOrRecycleStock(prev);
+    if (applyNextState(next, { triggerAutoFoundation: true })) {
+      if (wasDraw) {
+        sound.play('stock-draw');
+        const topWaste = profile.game.waste[profile.game.waste.length - 1];
+        if (topWaste !== undefined && profile.game.status === 'playing') {
+          announce(i18n.t('srStockDrawn', { card: i18n.cardName(topWaste) }));
+        }
+      } else {
+        sound.play('stock-recycle');
+        if (profile.game.status === 'playing') {
+          announce(i18n.t('srStockRecycled'));
+        }
+      }
+    }
+  }
+
   const board = createBoardView({
     i18n,
     isReducedMotion() {
       return isReducedMotionActive(settings.animations);
     },
+    isTapToMove() {
+      return settings.tapToMove;
+    },
     onStockClick() {
-      const prev = profile.game;
-      const wasDraw = canDrawStock(prev);
-      const next = drawOrRecycleStock(prev);
-      if (applyNextState(next)) {
-        if (wasDraw) {
-          sound.play('stock-draw');
-          const topWaste = profile.game.waste[profile.game.waste.length - 1];
-          if (topWaste !== undefined && profile.game.status === 'playing') {
-            announce(i18n.t('srStockDrawn', { card: i18n.cardName(topWaste) }));
-          }
-        } else {
-          sound.play('stock-recycle');
-          if (profile.game.status === 'playing') {
-            announce(i18n.t('srStockRecycled'));
-          }
-        }
-      }
+      triggerStockDraw();
     },
     onWasteToFoundation() {
+      if (paused) return;
       const card = profile.game.waste[profile.game.waste.length - 1];
       const next = moveWasteToFoundation(profile.game);
-      if (applyNextState(next) && card !== undefined) {
+      if (applyNextState(next, { triggerAutoFoundation: true }) && card !== undefined) {
         if (profile.game.status === 'won') {
           sound.play('win');
         } else {
@@ -394,9 +559,10 @@ function bootstrap(): void {
       }
     },
     onWasteToTableau(toCol) {
+      if (paused) return;
       const card = profile.game.waste[profile.game.waste.length - 1];
       const next = moveWasteToTableau(profile.game, toCol);
-      if (applyNextState(next) && card !== undefined) {
+      if (applyNextState(next, { triggerAutoFoundation: true }) && card !== undefined) {
         sound.play('card-move');
         if (profile.game.status === 'playing') {
           announce(i18n.t('srMovedToTableau', { card: i18n.cardName(card), col: toCol + 1 }));
@@ -404,12 +570,13 @@ function bootstrap(): void {
       }
     },
     onTableauToFoundation(fromCol) {
+      if (paused) return;
       const col = profile.game.tableau[fromCol]!;
       const card = col[col.length - 1]?.card;
       const willFlip = col.length >= 2 && !col[col.length - 2]!.faceUp;
       const flippedCard = willFlip ? col[col.length - 2]!.card : undefined;
       const next = moveTableauToFoundation(profile.game, fromCol);
-      if (applyNextState(next) && card !== undefined) {
+      if (applyNextState(next, { triggerAutoFoundation: true }) && card !== undefined) {
         if (profile.game.status === 'won') {
           sound.play('win');
         } else {
@@ -432,12 +599,13 @@ function bootstrap(): void {
       }
     },
     onTableauToTableau(fromCol, cardIndex, toCol) {
+      if (paused) return;
       const col = profile.game.tableau[fromCol]!;
       const card = col[cardIndex]?.card;
       const willFlip = cardIndex > 0 && !col[cardIndex - 1]!.faceUp;
       const flippedCard = willFlip ? col[cardIndex - 1]!.card : undefined;
       const next = moveTableauToTableau(profile.game, fromCol, cardIndex, toCol);
-      if (applyNextState(next) && card !== undefined) {
+      if (applyNextState(next, { triggerAutoFoundation: true }) && card !== undefined) {
         sound.play('card-move');
         if (willFlip) {
           window.setTimeout(() => sound.play('card-flip'), 65);
@@ -457,6 +625,9 @@ function bootstrap(): void {
     },
     onAutoComplete() {
       runAutoComplete();
+    },
+    onResume() {
+      resumeGame();
     },
     onInvalidDrop() {
       sound.play('invalid-drop');
@@ -489,6 +660,12 @@ function bootstrap(): void {
     onUpdateSettings(patch) {
       const prevLocale = i18n.getLocale();
       settings = applySettingsPatch(profile, patch);
+      if (patch.tapToMove === true) {
+        board.clearSelection();
+      }
+      if (patch.autoFoundation === false) {
+        stopAutoFoundation();
+      }
       applyDocumentSettings();
       saveProfile(profile);
       renderAll();
@@ -496,7 +673,10 @@ function bootstrap(): void {
         prevLocale !== i18n.getLocale() ||
         'soundEnabled' in patch ||
         'animations' in patch ||
-        'language' in patch
+        'language' in patch ||
+        'tapToMove' in patch ||
+        'autoFoundation' in patch ||
+        'leftHanded' in patch
       ) {
         dialogs.refreshSettings(settings);
       }
@@ -564,6 +744,8 @@ function bootstrap(): void {
         return;
       }
       stopAutoComplete();
+      stopAutoFoundation();
+      paused = false;
       profile = pendingImportProfile;
       pendingImportProfile = null;
       settings = readSettings(profile.settings);
@@ -588,7 +770,9 @@ function bootstrap(): void {
     },
     onConfirmRestart() {
       stopAutoComplete();
+      stopAutoFoundation();
       flushElapsedTime();
+      paused = false;
       const restarted = restartSameDeal(profile);
       profile = restarted.profile;
       activeHint = null;
@@ -610,7 +794,9 @@ function bootstrap(): void {
     },
     onConfirmGiveUp() {
       stopAutoComplete();
+      stopAutoFoundation();
       flushElapsedTime();
+      paused = false;
       profile.game = giveUp(profile.game);
       recordStatsIfFinished();
       timerAnchorMs = null;
@@ -628,6 +814,8 @@ function bootstrap(): void {
     },
     onConfirmDeleteProfile() {
       stopAutoComplete();
+      stopAutoFoundation();
+      paused = false;
       deleteSolitaireProfile();
       profile = createFreshProfile();
       settings = applySettingsPatch(profile, { tutorialSeen: true });
@@ -644,6 +832,7 @@ function bootstrap(): void {
       openMenuDialog();
     },
     onStuckUndo() {
+      stopAutoFoundation();
       const undone = applyUndo(profile.game);
       if (undone) {
         dialogs.closeAll();
@@ -654,7 +843,9 @@ function bootstrap(): void {
       }
     },
     onStuckGiveUp() {
+      stopAutoFoundation();
       flushElapsedTime();
+      paused = false;
       profile.game = giveUp(profile.game);
       recordStatsIfFinished();
       timerAnchorMs = null;
@@ -708,14 +899,22 @@ function bootstrap(): void {
     }
 
     hintBtn.textContent = i18n.t('btnHint', { count: game.hintsLeft });
-    hintBtn.disabled = autoCompleting || game.status !== 'playing' || game.hintsLeft <= 0;
+    hintBtn.disabled = paused || autoCompleting || game.status !== 'playing' || game.hintsLeft <= 0;
 
     undoBtn.textContent = i18n.t('btnUndo', { count: game.undosLeft });
     undoBtn.disabled =
+      paused ||
       autoCompleting ||
       (game.status !== 'playing' && game.status !== 'stuck') ||
       game.undosLeft <= 0 ||
       game.history.length === 0;
+
+    const pauseLabel = paused ? i18n.t('btnResumeLabel') : i18n.t('btnPauseLabel');
+    pauseBtn.textContent = paused ? '▶' : '⏸';
+    pauseBtn.setAttribute('aria-label', pauseLabel);
+    pauseBtn.title = pauseLabel;
+    pauseBtn.setAttribute('aria-pressed', paused ? 'true' : 'false');
+    pauseBtn.disabled = game.status !== 'playing';
 
     installTopBtn.textContent = i18n.t('btnInstall');
     installTopBtn.hidden = !installState.canPromptInstall;
@@ -727,7 +926,11 @@ function bootstrap(): void {
 
   function renderAll(): void {
     renderHud();
-    board.render(profile.game, activeHint, autoCompleting);
+    board.render(profile.game, activeHint, {
+      autoCompleting,
+      paused,
+      leftHanded: settings.leftHanded,
+    });
   }
 
   installController.subscribe(() => {
@@ -767,8 +970,10 @@ function bootstrap(): void {
     }
   });
 
-  hintBtn.addEventListener('click', () => {
-    if (autoCompleting || profile.game.status !== 'playing' || profile.game.hintsLeft <= 0) return;
+  function triggerHint(): void {
+    if (paused || autoCompleting || profile.game.status !== 'playing' || profile.game.hintsLeft <= 0) {
+      return;
+    }
     if (activeHint) return;
     const hint = findHint(profile.game);
     if (!hint) {
@@ -802,10 +1007,11 @@ function bootstrap(): void {
         }),
       );
     }
-  });
+  }
 
-  undoBtn.addEventListener('click', () => {
-    if (autoCompleting) return;
+  function triggerUndo(): void {
+    if (paused || autoCompleting) return;
+    stopAutoFoundation();
     const undone = applyUndo(profile.game);
     if (undone) {
       dialogs.closeAll();
@@ -814,6 +1020,18 @@ function bootstrap(): void {
         announce(i18n.t('srUndo'));
       }
     }
+  }
+
+  hintBtn.addEventListener('click', () => {
+    triggerHint();
+  });
+
+  undoBtn.addEventListener('click', () => {
+    triggerUndo();
+  });
+
+  pauseBtn.addEventListener('click', () => {
+    togglePause();
   });
 
   menuBtn.addEventListener('click', () => {
@@ -823,14 +1041,103 @@ function bootstrap(): void {
   });
 
   document.addEventListener('keydown', (event) => {
+    const activeDialog = dialogs.getActiveDialog();
+
     if (event.key === 'Escape') {
-      if (dialogs.getActiveDialog() !== null) {
+      if (activeDialog !== null) {
         if (dialogs.handleEscape()) {
           event.preventDefault();
         }
+      } else if (paused) {
+        resumeGame();
+        event.preventDefault();
       } else if (board.hasSelection()) {
         board.clearSelection();
         announce(i18n.t('srSelectionCleared'));
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if (isFormControl(event.target)) return;
+
+    const key = event.key.toLowerCase();
+
+    // M toggles Menu (open when no dialog, close when menu dialog is open)
+    if (key === 'm' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (event.repeat) return;
+      if (activeDialog === null) {
+        persistNow();
+        renderHud();
+        openMenuDialog();
+        event.preventDefault();
+      } else if (activeDialog === 'menu') {
+        dialogs.closeAll();
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if (activeDialog !== null) return;
+
+    // P toggles Pause / Resume
+    if (key === 'p' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (event.repeat) return;
+      if (paused || profile.game.status === 'playing') {
+        togglePause();
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if (paused) return;
+
+    // Ctrl+Z / Cmd+Z / Z -> Undo
+    if (key === 'z' && !event.altKey && !event.shiftKey) {
+      if (event.repeat) return;
+      triggerUndo();
+      event.preventDefault();
+      return;
+    }
+
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+    // H -> Hint
+    if (key === 'h') {
+      if (event.repeat) return;
+      triggerHint();
+      event.preventDefault();
+      return;
+    }
+
+    // D -> Draw / recycle stock
+    if (key === 'd') {
+      if (event.repeat) return;
+      triggerStockDraw();
+      event.preventDefault();
+      return;
+    }
+
+    // Space -> Draw / recycle stock ONLY when focus is on body or board background
+    if (event.key === ' ' || event.code === 'Space') {
+      const isBackgroundFocus =
+        event.target === document.body ||
+        event.target === document.documentElement ||
+        board.isBackgroundElement(event.target);
+      if (isBackgroundFocus) {
+        if (!event.repeat) {
+          triggerStockDraw();
+        }
+        event.preventDefault();
+      }
+      return;
+    }
+
+    // A -> Auto-complete when available
+    if (key === 'a') {
+      if (event.repeat) return;
+      if (!autoCompleting && canAutoComplete(profile.game)) {
+        runAutoComplete();
         event.preventDefault();
       }
     }
@@ -840,7 +1147,7 @@ function bootstrap(): void {
     if (document.hidden) {
       persistNow();
       timerAnchorMs = null;
-    } else if (profile.game.status === 'playing') {
+    } else if (!paused && profile.game.status === 'playing') {
       timerAnchorMs = Date.now();
     }
   });
@@ -853,7 +1160,7 @@ function bootstrap(): void {
   });
 
   window.setInterval(() => {
-    if (profile.game.status === 'playing' && !document.hidden) {
+    if (!paused && profile.game.status === 'playing' && !document.hidden) {
       flushElapsedTime();
       hudTime.textContent = formatDuration(profile.game.elapsedMs);
     }

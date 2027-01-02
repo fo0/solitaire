@@ -5,6 +5,7 @@ import {
   formatCardName,
   formatMessage,
   formatMoves,
+  formatPlayedGames,
   formatStockCardsAria,
   getLocalizedLevelName,
   getMessages,
@@ -59,6 +60,13 @@ describe('i18n Pluralbildung, Formatierung und Vollständigkeit', () => {
     expect(formatStockCardsAria('de', 24)).toBe('Stapel, 24 Karten');
     expect(formatStockCardsAria('en', 1)).toBe('Stock, 1 card');
     expect(formatStockCardsAria('en', 24)).toBe('Stock, 24 cards');
+
+    expect(formatPlayedGames('de', 0)).toBe('0 gespielte Partien');
+    expect(formatPlayedGames('de', 1)).toBe('1 gespielte Partie');
+    expect(formatPlayedGames('de', 4)).toBe('4 gespielte Partien');
+    expect(formatPlayedGames('en', 0)).toBe('0 games played');
+    expect(formatPlayedGames('en', 1)).toBe('1 game played');
+    expect(formatPlayedGames('en', 4)).toBe('4 games played');
   });
 
   it('formatiert Karten- und Stufennamen in beiden Sprachen', () => {

@@ -8,5 +8,11 @@
     "Runde neu starten: aktuellen Startwert nach Bestätigung unverändert von vorn spielen",
     "Spielanleitung mit Regeln und Maus-, Touch- und Tastatursteuerung (wird neuen Profilen beim ersten Start einmalig gezeigt)",
     "Datensicherung als JSON-Export und -Import sowie verbesserte Tastaturbedienung und Screenreader-Ansagen"
+  ],
+  "1.2.0": [
+    "Pausenmodus mit verdecktem Spielfeld (Pause-Knopf in der Leiste oder Taste P)",
+    "Tastenkürzel für Zurück (Z / Strg+Z), Tipp (H), Pause (P), Ziehen (D / Leertaste), Fertig legen (A) und Menü (M) inklusive Übersicht in der Spielanleitung",
+    "Spielkomfort in den Einstellungen: Antippen zum Ablegen (standardmäßig aktiv), sichere Karten automatisch ablegen und Linkshänder-Layout",
+    "Verbessertes Drag & Drop mit sanftem Abheben, großzügigeren Zielbereichen und Ablegen auf beliebigen Ablagefeldern"
   ]
 }

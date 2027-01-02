@@ -13,9 +13,16 @@ export const en: Messages = {
   hudPassesTitle: 'Pass {pass} of {passes}',
   btnHint: 'Hint ({count})',
   btnUndo: 'Undo ({count})',
+  btnPauseLabel: 'Pause game',
+  btnResumeLabel: 'Resume game',
   btnInstall: 'Install',
   btnMenu: 'Menu',
   menuUpdateBadgeLabel: 'Update available',
+
+  // Pause overlay
+  pauseTitle: 'Paused',
+  pauseBody: 'The board is hidden while paused.',
+  btnResume: 'Resume',
 
   // Board & cards
   boardAriaLabel: 'Game board',
@@ -102,6 +109,12 @@ export const en: Messages = {
   settingsAnimationsLabel: 'Animations',
   settingsAnimationsReduced: 'Reduced',
   settingsAnimationsFull: 'Full',
+  settingsSectionGameplay: 'Gameplay',
+  settingsTapToMoveLabel: 'Single-tap auto-move',
+  settingsAutoFoundationLabel: 'Auto-move safe cards to foundations',
+  settingsLeftHandedLabel: 'Left-handed layout',
+  settingsToggleOn: 'On',
+  settingsToggleOff: 'Off',
   settingsSectionBackup: 'Backup',
   settingsBackupHint:
     'Export your full profile as a JSON file or restore a previously saved backup.',
@@ -126,6 +139,21 @@ export const en: Messages = {
     'Touch: Drag and drop with one finger or tap to select and place. Double-tap sends a top card to its foundation.',
   howToPlayControlKeyboard:
     'Keyboard: Move between piles and cards with Tab / Shift+Tab, select or place with Enter or Space, and cancel selection or close dialogs with Escape.',
+  howToPlayShortcutsHeading: 'Keyboard shortcuts',
+  shortcutUndoKey: 'Z / Ctrl+Z',
+  shortcutUndoDesc: 'Undo last move',
+  shortcutHintKey: 'H',
+  shortcutHintDesc: 'Show hint',
+  shortcutPauseKey: 'P',
+  shortcutPauseDesc: 'Pause or resume game',
+  shortcutDrawKey: 'D / Space',
+  shortcutDrawDesc: 'Draw or recycle stock',
+  shortcutAutoCompleteKey: 'A',
+  shortcutAutoCompleteDesc: 'Auto-complete (when available)',
+  shortcutMenuKey: 'M',
+  shortcutMenuDesc: 'Open or close menu',
+  shortcutEscapeKey: 'Esc',
+  shortcutEscapeDesc: 'Close dialog, resume pause, or clear selection',
   btnHowToPlayDone: 'Got it',
 
   // Confirmations
@@ -149,7 +177,9 @@ export const en: Messages = {
   confirmImportTitle: 'Import backup?',
   confirmImportBody:
     'Your current game, statistics, and settings will be replaced by the backup file. Do you want to continue?',
-  confirmImportSummary: 'Contains: Level {level}, {moves}, {played} games played.',
+  confirmImportSummary: 'Contains: Level {level}, {moves}, {played}.',
+  playedGamesSingular: '1 game played',
+  playedGamesPlural: '{count} games played',
   btnConfirmImport: 'Yes, import',
 
   // End-of-game & stuck dialogs
@@ -194,4 +224,6 @@ export const en: Messages = {
   srWon: 'You won! All 52 cards placed.',
   srStuck: 'No moves left.',
   srLost: 'Game lost.',
+  srPaused: 'Game paused.',
+  srResumed: 'Game resumed.',
 };

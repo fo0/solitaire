@@ -29,7 +29,7 @@ const MIME_TYPES = new Map<string, string>([
 
 function makeSaveProfile(
   game: GameState,
-  settings: SaveProfile['settings'] = { tutorialSeen: true },
+  settings: SaveProfile['settings'] = { tutorialSeen: true, tapToMove: false },
 ): SaveProfile {
   const playedSeeds: Record<string, number[]> = {};
   const stats: Record<string, { played: number; won: number; bestTimeMs: number | null }> = {};
@@ -915,5 +915,271 @@ test.describe('Klondike Solitaire E2E', () => {
     } finally {
       await context.close();
     }
+  });
+
+  test('pauses game with obscured overlay, stops timer, and resumes via button, P, or Escape', async ({
+    page,
+  }) => {
+    const game = createGame(1, 69);
+    game.elapsedMs = 5_000;
+    const profile = makeSaveProfile(game);
+    await seedSaveAndOpen(page, profile);
+
+    await expect(page.getByTestId('pause-overlay')).toBeHidden();
+    await page.getByTestId('btn-pause').click();
+
+    const overlay = page.getByTestId('pause-overlay');
+    await expect(overlay).toBeVisible();
+    await expect(page.getByTestId('btn-resume')).toBeFocused();
+    await expect(page.getByTestId('btn-hint')).toBeDisabled();
+    await expect(page.getByTestId('btn-undo')).toBeDisabled();
+
+    // Board cards are hidden while paused
+    const boardVisibility = await page.evaluate(() => {
+      const board = document.querySelector<HTMLElement>('.board');
+      return board ? window.getComputedStyle(board).visibility : '';
+    });
+    expect(boardVisibility).toBe('hidden');
+
+    // Elapsed timer does not advance while paused
+    const timeWhenPaused = await page.evaluate(() => {
+      const parsed = JSON.parse(window.localStorage.getItem('solitaire:save') || '{}');
+      return parsed.game?.elapsedMs ?? 0;
+    });
+    const hudTimeWhenPaused = await page.getByTestId('hud-time').textContent();
+    await page.waitForTimeout(1200);
+    await expect(page.getByTestId('hud-time')).toHaveText(hudTimeWhenPaused!);
+    const timeStillPaused = await page.evaluate(() => {
+      const parsed = JSON.parse(window.localStorage.getItem('solitaire:save') || '{}');
+      return parsed.game?.elapsedMs ?? 0;
+    });
+    expect(timeStillPaused).toBe(timeWhenPaused);
+
+    // Resume via Resume button
+    await page.getByTestId('btn-resume').click();
+    await expect(overlay).toBeHidden();
+    await expect(page.getByTestId('btn-hint')).toBeEnabled();
+
+    // Pause via P, resume via P
+    await page.keyboard.press('p');
+    await expect(overlay).toBeVisible();
+    await page.keyboard.press('p');
+    await expect(overlay).toBeHidden();
+
+    // Pause via P, resume via Escape
+    await page.keyboard.press('p');
+    await expect(overlay).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(overlay).toBeHidden();
+  });
+
+  test('supports keyboard shortcuts (H, D, Z, P, M) and displays shortcuts legend in How-to-play', async ({
+    page,
+  }) => {
+    const profile = makeSaveProfile(createGame(1, 69));
+    await seedSaveAndOpen(page, profile);
+
+    // D draws from stock -> 1 move
+    await page.keyboard.press('d');
+    await expect(page.getByTestId('hud-moves')).toHaveText('1 Zug');
+    await expect(page.getByTestId('waste-top-card')).toBeVisible();
+
+    // Z undoes the draw -> back to 0 moves
+    await page.keyboard.press('z');
+    await expect(page.getByTestId('hud-moves')).toHaveText('0 Züge');
+    await expect(page.getByTestId('waste-top-card')).toHaveCount(0);
+
+    // H triggers a hint -> hintsLeft drops from 5 to 4
+    await page.keyboard.press('h');
+    await expect(page.getByTestId('btn-hint')).toHaveText('Tipp (4)');
+    await expect(page.locator('.hint-source')).toHaveCount(1);
+
+    // P pauses, M opens menu cleanly on top, M closes menu
+    await page.keyboard.press('p');
+    await expect(page.getByTestId('pause-overlay')).toBeVisible();
+    await page.keyboard.press('m');
+    await expect(page.getByTestId('dialog-menu')).toBeVisible();
+
+    // Open How-to-play from menu and check keyboard shortcuts legend
+    await page.getByTestId('btn-menu-how-to-play').click();
+    const howToDialog = page.getByTestId('dialog-how-to-play');
+    await expect(howToDialog).toBeVisible();
+    await expect(howToDialog).toContainText('Tastenkürzel');
+    await expect(howToDialog).toContainText('Strg+Z');
+
+    // Close How-to-play -> back to menu -> M closes menu -> P resumes
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('dialog-menu')).toBeVisible();
+    await page.keyboard.press('m');
+    await expect(page.getByTestId('dialog-menu')).toHaveCount(0);
+    await page.keyboard.press('p');
+    await expect(page.getByTestId('pause-overlay')).toBeHidden();
+  });
+
+  test('supports single-tap auto-move (tapToMove) and gives feedback without lingering selection when blocked', async ({
+    page,
+  }) => {
+    const profile = makeSaveProfile(createGame(1, 69), {
+      tutorialSeen: true,
+      tapToMove: true,
+    });
+    await seedSaveAndOpen(page, profile);
+
+    // Single click on col 3 top card (8D) moves it immediately onto col 2 (9C)
+    await page.locator('[data-testid="tableau-col-3"] .card').last().click();
+    await expect(page.locator('[data-testid="tableau-col-2"] .card')).toHaveCount(4);
+    await expect(page.locator('[data-testid="tableau-col-3"] .card')).toHaveCount(3);
+    await expect(page.getByTestId('hud-moves')).toHaveText('1 Zug');
+    await expect(page.locator('.card.selected')).toHaveCount(0);
+
+    // Single click on col 0 (JS) which has no legal move -> stays put, no lingering selection
+    await page.locator('[data-testid="tableau-col-0"] .card').last().click();
+    await expect(page.locator('[data-testid="tableau-col-0"] .card')).toHaveCount(1);
+    await expect(page.getByTestId('hud-moves')).toHaveText('1 Zug');
+    await expect(page.locator('.card.selected')).toHaveCount(0);
+  });
+
+  test('switches to left-handed layout in settings, placing Stock to the right of Foundations', async ({
+    page,
+  }) => {
+    const profile = makeSaveProfile(createGame(1, 69));
+    await seedSaveAndOpen(page, profile);
+
+    const stockBefore = (await page.getByTestId('stock-pile').boundingBox())!;
+    const found3Before = (await page.getByTestId('foundation-3').boundingBox())!;
+    expect(stockBefore.x).toBeLessThan(found3Before.x);
+
+    await page.getByTestId('btn-menu').click();
+    await page.getByTestId('btn-menu-settings').click();
+    await expect(page.getByTestId('setting-left-handed')).toHaveAttribute('aria-checked', 'false');
+    await page.getByTestId('setting-left-handed').click();
+    await expect(page.getByTestId('setting-left-handed')).toHaveAttribute('aria-checked', 'true');
+    await page.getByTestId('btn-settings-close').click();
+
+    const stockAfter = (await page.getByTestId('stock-pile').boundingBox())!;
+    const found3After = (await page.getByTestId('foundation-3').boundingBox())!;
+    expect(stockAfter.x).toBeGreaterThan(found3After.x);
+
+    // Persists across reload
+    await page.reload();
+    const stockReloaded = (await page.getByTestId('stock-pile').boundingBox())!;
+    const found3Reloaded = (await page.getByTestId('foundation-3').boundingBox())!;
+    expect(stockReloaded.x).toBeGreaterThan(found3Reloaded.x);
+  });
+
+  test('improved drag-and-drop places a valid foundation card onto its suit even when dropped on another foundation slot', async ({
+    page,
+  }) => {
+    // Construct a valid 52-card deal where Ace of Spades (suit 3, card 39) is on top of col 0
+    const aceOfSpades = 3 * 13 + 0; // 39
+    const rest: number[] = [];
+    for (let c = 0; c < 52; c += 1) {
+      if (c !== aceOfSpades) rest.push(c);
+    }
+
+    const game: GameState = {
+      level: 1,
+      seed: 69,
+      draw: 1,
+      passes: null,
+      tableau: [
+        [{ card: aceOfSpades, faceUp: true }],
+        [{ card: rest[0]!, faceUp: true }],
+        [{ card: rest[1]!, faceUp: true }],
+        [{ card: rest[2]!, faceUp: true }],
+        [{ card: rest[3]!, faceUp: true }],
+        [{ card: rest[4]!, faceUp: true }],
+        [{ card: rest[5]!, faceUp: true }],
+      ],
+      foundations: [[], [], [], []],
+      stock: rest.slice(6),
+      waste: [],
+      pass: 1,
+      history: [],
+      hintsLeft: 5,
+      undosLeft: 20,
+      moves: 0,
+      elapsedMs: 0,
+      status: 'playing',
+      countedInStats: false,
+    };
+
+    await seedSaveAndOpen(page, makeSaveProfile(game));
+
+    const srcCard = page.locator('[data-testid="tableau-col-0"] .card').last();
+    const wrongFoundationSlot = page.getByTestId('foundation-0'); // Clubs slot instead of Spades (3)
+    const srcBox = (await srcCard.boundingBox())!;
+    const targetBox = (await wrongFoundationSlot.boundingBox())!;
+
+    await page.mouse.move(srcBox.x + srcBox.width / 2, srcBox.y + srcBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + targetBox.height / 2, {
+      steps: 10,
+    });
+    await page.mouse.up();
+
+    // Ace of Spades should land on foundation-3 (Spades), while foundation-0 stays empty
+    await expect(page.locator('[data-testid="foundation-3"] .card')).toHaveCount(1);
+    await expect(page.locator('[data-testid="foundation-3"] .card')).toHaveAttribute(
+      'data-card',
+      String(aceOfSpades),
+    );
+    await expect(page.locator('[data-testid="foundation-0"] .card')).toHaveCount(0);
+    await expect(page.getByTestId('hud-moves')).toHaveText('1 Zug');
+  });
+
+  test('auto-foundation moves safe cards after a player move and does not re-trigger after undo', async ({
+    page,
+  }) => {
+    // Stock top card is Ace of Clubs (card 0); tableau has 3C..9C (cards 2..8, no Aces/Twos).
+    // With autoFoundation + reduced motion, drawing from stock immediately places Ace of Clubs onto foundation-0.
+    const aceOfClubs = 0;
+    const tableauCards = [2, 3, 4, 5, 6, 7, 8];
+    const used = new Set([aceOfClubs, ...tableauCards]);
+    const remainingStock: number[] = [];
+    for (let c = 0; c < 52; c += 1) {
+      if (!used.has(c)) remainingStock.push(c);
+    }
+
+    const game: GameState = {
+      level: 1,
+      seed: 69,
+      draw: 1,
+      passes: null,
+      tableau: tableauCards.map((card) => [{ card, faceUp: true }]),
+      foundations: [[], [], [], []],
+      stock: [aceOfClubs, ...remainingStock],
+      waste: [],
+      pass: 1,
+      history: [],
+      hintsLeft: 5,
+      undosLeft: 20,
+      moves: 0,
+      elapsedMs: 0,
+      status: 'playing',
+      countedInStats: false,
+    };
+
+    await seedSaveAndOpen(
+      page,
+      makeSaveProfile(game, {
+        tutorialSeen: true,
+        tapToMove: false,
+        autoFoundation: true,
+        animations: 'reduced',
+      }),
+    );
+
+    await page.getByTestId('stock-pile').click();
+
+    // Draw (move 1) + auto-foundation (move 2) -> Ace of Clubs on foundation-0
+    await expect(page.locator('[data-testid="foundation-0"] .card')).toHaveCount(1);
+    await expect(page.getByTestId('hud-moves')).toHaveText('2 Züge');
+
+    // Undo puts Ace of Clubs back on waste and MUST NOT re-trigger auto-foundation
+    await page.getByTestId('btn-undo').click();
+    await expect(page.locator('[data-testid="foundation-0"] .card')).toHaveCount(0);
+    await expect(page.getByTestId('waste-top-card')).toHaveAttribute('data-card', String(aceOfClubs));
+    await expect(page.getByTestId('hud-moves')).toHaveText('1 Zug');
   });
 });

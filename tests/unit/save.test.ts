@@ -156,6 +156,11 @@ describe('Profil und Spielstand', () => {
 describe('Einstellungen, Tutorial-Flag, Neustart und Datensicherung', () => {
   it('liefert sichere Standardwerte und begrenzt ungültige Einstellungswerte beim Lesen', () => {
     expect(readSettings({})).toEqual(DEFAULT_SETTINGS);
+    expect(DEFAULT_SETTINGS).toMatchObject({
+      tapToMove: true,
+      autoFoundation: false,
+      leftHanded: false,
+    });
     expect(
       readSettings({
         language: 'fr',
@@ -163,6 +168,9 @@ describe('Einstellungen, Tutorial-Flag, Neustart und Datensicherung', () => {
         soundVolume: 250,
         animations: 'turbo',
         tutorialSeen: 'nope',
+        tapToMove: 'invalid',
+        autoFoundation: 1,
+        leftHanded: null,
       }),
     ).toEqual({
       language: 'system',
@@ -170,6 +178,9 @@ describe('Einstellungen, Tutorial-Flag, Neustart und Datensicherung', () => {
       soundVolume: 100,
       animations: 'system',
       tutorialSeen: false,
+      tapToMove: true,
+      autoFoundation: false,
+      leftHanded: false,
     });
     expect(readSettings({ soundVolume: -20 }).soundVolume).toBe(0);
 
@@ -180,6 +191,9 @@ describe('Einstellungen, Tutorial-Flag, Neustart und Datensicherung', () => {
       soundVolume: 35,
       animations: 'reduced',
       tutorialSeen: true,
+      tapToMove: false,
+      autoFoundation: true,
+      leftHanded: true,
     });
     expect(updated).toEqual({
       language: 'en',
@@ -187,6 +201,9 @@ describe('Einstellungen, Tutorial-Flag, Neustart und Datensicherung', () => {
       soundVolume: 35,
       animations: 'reduced',
       tutorialSeen: true,
+      tapToMove: false,
+      autoFoundation: true,
+      leftHanded: true,
     });
     expect(readSettings(profile.settings)).toEqual(updated);
   });
