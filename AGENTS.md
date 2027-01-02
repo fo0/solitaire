@@ -14,7 +14,7 @@ Alle npm-Skripte müssen unter Windows und Ubuntu laufen (keine Shell-Befehle wi
 ## Wichtige Invarianten
 
 - **Gemeinsamer Speicher unter `fo0.github.io`:** Alle Projekte unter dieser Domain teilen sich `localStorage` und Cache Storage (z. B. `mahjong:`). Ausschließlich Schlüssel mit Präfix `solitaire:` lesen/löschen und eigenen Workbox-Cache (`cacheId: 'solitaire'`) nutzen — niemals `localStorage.clear()` aufrufen.
-- **Update nur per Knopf:** Service Worker nutzt `registerType: "prompt"`. Kein Update unterbricht ein laufendes Spiel; Aktivierung erfolgt nur über „Jetzt aktualisieren“ im Menü (oder beim nächsten Start nach Schließen aller Fenster). `version.json` darf nie in den Offline-Cache und wird immer mit `cache: "no-store"` geladen.
+- **Update nur per Knopf:** Service Worker nutzt `registerType: "prompt"`. Kein Update unterbricht ein laufendes Spiel; Aktivierung erfolgt ausschließlich auf ausdrücklichen Nutzerklick (nie automatisch) — entweder über „Jetzt installieren“ im einmaligen Update-Popup beim Seitenaufruf oder über „Jetzt aktualisieren“ im Menü. `version.json` darf nie in den Offline-Cache und wird immer mit `cache: "no-store"` geladen.
 - **Startwerte und Regeln:** Die 640 vorab berechneten Startwerte in `src/game/levels.ts` gelten nur mit unverändertem Mischcode (`rng` / `shuffledDeck` in `src/game/deck.ts`) und unveränderten Klondike-Regeln.
 - **Veröffentlichung:** Jede neue Version braucht eine erhöhte Version in `package.json` **und** einen Eintrag in `release-notes.json` (der Build schlägt sonst fehl).
 - **Spielstand-Umwandlung:** Strukturänderungen am Spielstand (`solitaire:save`) erfordern ein erhöhtes `CURRENT_SCHEMA` in `src/storage/save.ts` und eine verlustfreie Umwandlung älterer Schemas — alte Stände nie verwerfen.

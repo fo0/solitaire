@@ -92,6 +92,15 @@ export const en: Messages = {
   updateFallbackVersion: 'new',
   btnApplyUpdate: 'Update now',
   btnCheckUpdates: 'Check for updates',
+
+  // Update prompt dialog
+  updatePromptTitle: 'New version available',
+  updatePromptBody: 'Version {version} is available. Would you like to install it now?',
+  updatePromptBodyFallback: 'A new version is available. Would you like to install it now?',
+  updatePromptProgressHint: 'Your current game progress will be preserved.',
+  btnUpdatePromptInstall: 'Install now',
+  btnUpdatePromptLater: 'Later',
+
   menuSectionStats: 'Statistics',
   statsTitle: 'Statistics',
   statsSectionOverview: 'Overview',

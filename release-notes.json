@@ -19,5 +19,8 @@
     "Darstellung in den Einstellungen: Farbschema (System, Dunkel, Hell), vier Tischfarben (Klassisches Grün, Königsblau, Burgunderrot, Schiefergrau) und vier Kartenrückseiten (Blau, Rot, Smaragd, Gold)",
     "Erweiterte Statistik im eigenen Dialog mit Gesamtübersicht, Siegrate, Siegesserien, durchschnittlicher Siegzeit, Gesamtbestzeit und Stufenübersicht",
     "Tagesherausforderung mit eigener Serie und täglich deterministisch gewinnbarem Startwert — getrennt vom normalen Stufenfortschritt, der beim Wechsel verlustfrei erhalten bleibt"
+  ],
+  "1.4.0": [
+    "Einmaliges Update-Popup beim Seitenaufruf: weist bei einer neuen Version zentral auf das verfügbare Update hin — mit direkten Knöpfen für „Jetzt installieren“ und „Später“ (die Menü-Anzeige bleibt zusätzlich erhalten)"
   ]
 }
