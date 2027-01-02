@@ -1,5 +1,7 @@
 import { LEVELS, MAX_LEVEL } from '../game/levels';
 import type { GameState } from '../game/types';
+import type { I18nController, LanguageSetting } from '../i18n';
+import type { AnimationSetting, AppSettings } from '../storage/save';
 import { formatDuration } from './format';
 
 export interface LevelStats {
@@ -22,8 +24,28 @@ export interface InstallViewState {
   canPromptInstall: boolean;
 }
 
+export interface ImportPreviewInfo {
+  level: number;
+  moves: number;
+  totalPlayed: number;
+}
+
 export interface DialogCallbacks {
+  i18n: I18nController;
   onCloseMenu(): void;
+  onOpenSettings(): void;
+  onCloseSettings(returnToMenu: boolean): void;
+  onUpdateSettings(patch: Partial<AppSettings>): void;
+  onVolumePreview(): void;
+  onOpenHowToPlay(): void;
+  onCloseHowToPlay(returnToMenu: boolean): void;
+  onExportBackup(): void;
+  onImportBackupFile(file: File): void;
+  onConfirmImportBackup(): void;
+  onCancelImportBackup(): void;
+  onRequestRestart(): void;
+  onConfirmRestart(): void;
+  onCancelRestart(): void;
   onRequestGiveUp(): void;
   onConfirmGiveUp(): void;
   onCancelGiveUp(): void;
@@ -43,8 +65,12 @@ export interface DialogCallbacks {
 export type ActiveDialogKind =
   | null
   | 'menu'
+  | 'settings'
+  | 'how-to-play'
+  | 'confirm-restart'
   | 'confirm-give-up'
   | 'confirm-delete-profile'
+  | 'confirm-import'
   | 'stuck'
   | 'won'
   | 'lost';
@@ -65,8 +91,13 @@ export interface DialogManager {
     installState: InstallViewState,
     updateState: UpdateViewState,
   ): void;
+  openSettings(settings: AppSettings): void;
+  refreshSettings(settings: AppSettings): void;
+  openHowToPlay(openedFromMenu: boolean): void;
+  openConfirmRestart(movesMade: number): void;
   openConfirmGiveUp(): void;
   openConfirmDeleteProfile(): void;
+  openConfirmImport(preview: ImportPreviewInfo): void;
   openStuck(undosLeft: number): void;
   openWon(game: GameState): void;
   openLost(game: GameState): void;
@@ -74,6 +105,9 @@ export interface DialogManager {
   handleEscape(): boolean;
   showToast(message: string, durationMs?: number): void;
 }
+
+const FOCUSABLE_SELECTOR =
+  'button:not(:disabled), [href], input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -86,7 +120,14 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (item) => !item.hidden && item.offsetParent !== null,
+  );
+}
+
 export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
+  const { i18n } = callbacks;
   const root = el('div', 'dialogs-root');
   const backdrop = el('div', 'dialog-backdrop');
   backdrop.hidden = true;
@@ -98,18 +139,58 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
 
   let activeDialog: ActiveDialogKind = null;
   let lastTriggerElement: HTMLElement | null = null;
+  let howToPlayFromMenu = false;
 
   const isClosable = (kind: ActiveDialogKind): boolean =>
-    kind === 'menu' || kind === 'confirm-give-up' || kind === 'confirm-delete-profile';
+    kind === 'menu' ||
+    kind === 'settings' ||
+    kind === 'how-to-play' ||
+    kind === 'confirm-restart' ||
+    kind === 'confirm-give-up' ||
+    kind === 'confirm-delete-profile' ||
+    kind === 'confirm-import';
+
+  // Focus trap inside active modal dialog
+  backdrop.addEventListener('keydown', (event) => {
+    if (event.key !== 'Tab' || activeDialog === null) return;
+    const panel = backdrop.querySelector<HTMLElement>('.dialog-panel');
+    if (!panel) return;
+    const focusables = getFocusableElements(panel);
+    if (focusables.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const first = focusables[0]!;
+    const last = focusables[focusables.length - 1]!;
+    const active = document.activeElement;
+
+    if (event.shiftKey) {
+      if (active === first || !panel.contains(active)) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (active === last || !panel.contains(active)) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
 
   backdrop.addEventListener('click', (event) => {
     if (event.target !== backdrop) return;
     if (activeDialog === 'menu') {
       callbacks.onCloseMenu();
+    } else if (activeDialog === 'settings') {
+      callbacks.onCloseSettings(false);
+    } else if (activeDialog === 'how-to-play') {
+      callbacks.onCloseHowToPlay(howToPlayFromMenu);
+    } else if (activeDialog === 'confirm-restart') {
+      callbacks.onCancelRestart();
     } else if (activeDialog === 'confirm-give-up') {
       callbacks.onCancelGiveUp();
     } else if (activeDialog === 'confirm-delete-profile') {
       callbacks.onCancelDeleteProfile();
+    } else if (activeDialog === 'confirm-import') {
+      callbacks.onCancelImportBackup();
     }
   });
 
@@ -124,7 +205,7 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
 
     const toFocus = focusSelector
       ? panel.querySelector<HTMLElement>(focusSelector)
-      : panel.querySelector<HTMLElement>('button:not(:disabled), [tabindex="0"]');
+      : getFocusableElements(panel)[0];
     toFocus?.focus();
   }
 
@@ -141,9 +222,9 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
     panel.dataset.testid = 'dialog-menu';
 
     const header = el('div', 'dialog-header');
-    const title = el('h2', 'dialog-title', 'Menü');
+    const title = el('h2', 'dialog-title', i18n.t('menuTitle'));
     title.id = 'menu-dialog-title';
-    const closeBtn = el('button', 'btn', 'Schließen');
+    const closeBtn = el('button', 'btn', i18n.t('btnClose'));
     closeBtn.type = 'button';
     closeBtn.dataset.testid = 'btn-menu-close';
     closeBtn.addEventListener('click', () => callbacks.onCloseMenu());
@@ -154,45 +235,70 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
 
     // Section 1: Game actions
     const gameSec = el('div', 'dialog-section');
-    gameSec.appendChild(el('h3', undefined, 'Aktuelles Spiel'));
-    const giveUpBtn = el('button', 'btn btn-danger', 'Aufgeben');
+    gameSec.appendChild(el('h3', undefined, i18n.t('menuSectionGame')));
+    const gameBtnRow = el('div', 'dialog-btn-row');
+
+    const restartBtn = el('button', 'btn', i18n.t('btnRestartGame'));
+    restartBtn.type = 'button';
+    restartBtn.dataset.testid = 'btn-menu-restart';
+    restartBtn.disabled = game.status === 'won' || game.status === 'lost';
+    restartBtn.addEventListener('click', () => callbacks.onRequestRestart());
+
+    const giveUpBtn = el('button', 'btn btn-danger', i18n.t('btnGiveUp'));
     giveUpBtn.type = 'button';
     giveUpBtn.dataset.testid = 'btn-menu-give-up';
     giveUpBtn.disabled = game.status === 'won' || game.status === 'lost';
     giveUpBtn.addEventListener('click', () => callbacks.onRequestGiveUp());
-    gameSec.appendChild(giveUpBtn);
+
+    gameBtnRow.append(restartBtn, giveUpBtn);
+    gameSec.appendChild(gameBtnRow);
     body.appendChild(gameSec);
 
-    // Section 2: Installation (only when NOT running standalone)
+    // Section 2: Settings & Help
+    const helpSec = el('div', 'dialog-section');
+    helpSec.appendChild(el('h3', undefined, i18n.t('menuSectionHelpSettings')));
+    const helpBtnRow = el('div', 'dialog-btn-row');
+
+    const settingsBtn = el('button', 'btn', i18n.t('btnSettings'));
+    settingsBtn.type = 'button';
+    settingsBtn.dataset.testid = 'btn-menu-settings';
+    settingsBtn.addEventListener('click', () => callbacks.onOpenSettings());
+
+    const howToPlayBtn = el('button', 'btn', i18n.t('btnHowToPlay'));
+    howToPlayBtn.type = 'button';
+    howToPlayBtn.dataset.testid = 'btn-menu-how-to-play';
+    howToPlayBtn.addEventListener('click', () => callbacks.onOpenHowToPlay());
+
+    helpBtnRow.append(settingsBtn, howToPlayBtn);
+    helpSec.appendChild(helpBtnRow);
+    body.appendChild(helpSec);
+
+    // Section 3: Installation (only when NOT running standalone)
     if (!installState.isStandalone) {
       const installSec = el('div', 'dialog-section');
       installSec.dataset.testid = 'menu-install-section';
-      installSec.appendChild(el('h3', undefined, 'App installieren'));
+      installSec.appendChild(el('h3', undefined, i18n.t('menuSectionInstall')));
       if (installState.canPromptInstall) {
-        const installBtn = el('button', 'btn btn-install', 'Installieren');
+        const installBtn = el('button', 'btn btn-install', i18n.t('btnInstall'));
         installBtn.type = 'button';
         installBtn.dataset.testid = 'btn-menu-install';
         installBtn.addEventListener('click', () => callbacks.onInstallClick());
         installSec.appendChild(installBtn);
       } else {
-        const hint = el(
-          'p',
-          'install-hint',
-          'Zum Installieren auf das Installationssymbol in der Adressleiste des Browsers klicken.',
-        );
+        const hint = el('p', 'install-hint', i18n.t('installAddressBarHint'));
         hint.dataset.testid = 'install-addressbar-hint';
         installSec.appendChild(hint);
       }
       body.appendChild(installSec);
     }
 
-    // Section 3: Updates & Version
+    // Section 4: Updates & Version
     const updateSec = el('div', 'dialog-section');
-    updateSec.appendChild(el('h3', undefined, 'Version & Updates'));
+    updateSec.appendChild(el('h3', undefined, i18n.t('menuSectionUpdates')));
 
     const versionLine = el('p');
     versionLine.style.margin = '0 0 8px 0';
-    versionLine.append('Installierte Version: ');
+    versionLine.append(i18n.t('installedVersionLabel'));
     const verStrong = el('strong', undefined, updateState.installedVersion);
     verStrong.dataset.testid = 'installed-version';
     versionLine.appendChild(verStrong);
@@ -202,16 +308,18 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
     statusBox.dataset.testid = 'update-status';
 
     if (updateState.status === 'checking') {
-      statusBox.textContent = 'Suche läuft';
+      statusBox.textContent = i18n.t('updateChecking');
     } else if (updateState.status === 'up-to-date') {
-      statusBox.textContent = 'App ist aktuell';
+      statusBox.textContent = i18n.t('updateUpToDate');
     } else if (updateState.status === 'offline') {
-      statusBox.textContent = 'Keine Verbindung';
+      statusBox.textContent = i18n.t('updateOffline');
     } else if (updateState.status === 'available') {
       const heading = el(
         'div',
         undefined,
-        `Version ${updateState.availableVersion ?? 'neu'} verfügbar`,
+        i18n.t('updateAvailable', {
+          version: updateState.availableVersion ?? i18n.t('updateFallbackVersion'),
+        }),
       );
       heading.style.fontWeight = '700';
       statusBox.appendChild(heading);
@@ -224,7 +332,7 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
         statusBox.appendChild(ul);
       }
 
-      const applyBtn = el('button', 'btn btn-primary', 'Jetzt aktualisieren');
+      const applyBtn = el('button', 'btn btn-primary', i18n.t('btnApplyUpdate'));
       applyBtn.type = 'button';
       applyBtn.dataset.testid = 'btn-apply-update';
       applyBtn.addEventListener('click', () => callbacks.onApplyUpdate());
@@ -233,7 +341,7 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
 
     updateSec.appendChild(statusBox);
 
-    const checkBtn = el('button', 'btn', 'Nach Updates suchen');
+    const checkBtn = el('button', 'btn', i18n.t('btnCheckUpdates'));
     checkBtn.type = 'button';
     checkBtn.dataset.testid = 'btn-check-updates';
     checkBtn.disabled = updateState.status === 'checking';
@@ -241,13 +349,18 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
     updateSec.appendChild(checkBtn);
     body.appendChild(updateSec);
 
-    // Section 4: Statistics
+    // Section 5: Statistics
     const statsSec = el('div', 'dialog-section');
-    statsSec.appendChild(el('h3', undefined, 'Statistik'));
+    statsSec.appendChild(el('h3', undefined, i18n.t('menuSectionStats')));
     const table = el('table', 'stats-table');
     const thead = el('thead');
     const headRow = el('tr');
-    for (const label of ['Stufe', 'Gespielt', 'Gewonnen', 'Bestzeit']) {
+    for (const label of [
+      i18n.t('statsColLevel'),
+      i18n.t('statsColPlayed'),
+      i18n.t('statsColWon'),
+      i18n.t('statsColBestTime'),
+    ]) {
       headRow.appendChild(el('th', undefined, label));
     }
     thead.appendChild(headRow);
@@ -260,7 +373,7 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
         row.classList.add('current-level-row');
       }
       const st = stats[String(lvl.level)] ?? { played: 0, won: 0, bestTimeMs: null };
-      row.appendChild(el('td', undefined, `${lvl.level} · ${lvl.name}`));
+      row.appendChild(el('td', undefined, `${lvl.level} · ${i18n.levelName(lvl.level)}`));
       row.appendChild(el('td', undefined, String(st.played)));
       row.appendChild(el('td', undefined, String(st.won)));
       row.appendChild(
@@ -272,10 +385,10 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
     statsSec.appendChild(table);
     body.appendChild(statsSec);
 
-    // Section 5: Profile reset
+    // Section 6: Profile reset
     const profileSec = el('div', 'dialog-section');
-    profileSec.appendChild(el('h3', undefined, 'Profil'));
-    const delBtn = el('button', 'btn btn-danger', 'Profil löschen');
+    profileSec.appendChild(el('h3', undefined, i18n.t('menuSectionProfile')));
+    const delBtn = el('button', 'btn btn-danger', i18n.t('btnDeleteProfile'));
     delBtn.type = 'button';
     delBtn.dataset.testid = 'btn-delete-profile';
     delBtn.addEventListener('click', () => callbacks.onRequestDeleteProfile());
@@ -283,6 +396,253 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
     body.appendChild(profileSec);
 
     panel.appendChild(body);
+    return panel;
+  }
+
+  function buildSettingsPanel(settings: AppSettings): HTMLElement {
+    const panel = el('div', 'dialog-panel');
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    panel.setAttribute('aria-labelledby', 'settings-dialog-title');
+    panel.dataset.testid = 'dialog-settings';
+
+    const header = el('div', 'dialog-header');
+    const title = el('h2', 'dialog-title', i18n.t('settingsTitle'));
+    title.id = 'settings-dialog-title';
+
+    const headerActions = el('div', 'dialog-header-actions');
+    const backBtn = el('button', 'btn', i18n.t('btnBackToMenu'));
+    backBtn.type = 'button';
+    backBtn.dataset.testid = 'btn-settings-back';
+    backBtn.addEventListener('click', () => callbacks.onCloseSettings(true));
+
+    const closeBtn = el('button', 'btn', i18n.t('btnClose'));
+    closeBtn.type = 'button';
+    closeBtn.dataset.testid = 'btn-settings-close';
+    closeBtn.addEventListener('click', () => callbacks.onCloseSettings(false));
+
+    headerActions.append(backBtn, closeBtn);
+    header.append(title, headerActions);
+    panel.appendChild(header);
+
+    const body = el('div', 'dialog-body');
+
+    // Language section
+    const langSec = el('div', 'dialog-section');
+    langSec.appendChild(el('h3', undefined, i18n.t('settingsSectionLanguage')));
+    const langRow = el('div', 'setting-row');
+    const langLabel = el('label', 'setting-label', i18n.t('settingsLanguageLabel'));
+    langLabel.htmlFor = 'setting-language';
+
+    const langSelect = el('select', 'setting-select');
+    langSelect.id = 'setting-language';
+    langSelect.dataset.testid = 'setting-language';
+    for (const [val, label] of [
+      ['system', i18n.t('settingsOptionSystem')],
+      ['de', i18n.t('settingsLanguageDe')],
+      ['en', i18n.t('settingsLanguageEn')],
+    ] as const) {
+      const opt = el('option', undefined, label);
+      opt.value = val;
+      if (settings.language === val) opt.selected = true;
+      langSelect.appendChild(opt);
+    }
+    langSelect.addEventListener('change', () => {
+      callbacks.onUpdateSettings({ language: langSelect.value as LanguageSetting });
+    });
+
+    langRow.append(langLabel, langSelect);
+    langSec.appendChild(langRow);
+    body.appendChild(langSec);
+
+    // Sound section
+    const soundSec = el('div', 'dialog-section');
+    soundSec.appendChild(el('h3', undefined, i18n.t('settingsSectionAudio')));
+
+    const soundToggleRow = el('div', 'setting-row');
+    const soundLabel = el('span', 'setting-label', i18n.t('settingsSoundLabel'));
+    soundLabel.id = 'setting-sound-label';
+
+    const soundSwitch = el('button', 'toggle-switch');
+    soundSwitch.type = 'button';
+    soundSwitch.dataset.testid = 'setting-sound-toggle';
+    soundSwitch.setAttribute('role', 'switch');
+    soundSwitch.setAttribute('aria-labelledby', 'setting-sound-label');
+    soundSwitch.setAttribute('aria-checked', settings.soundEnabled ? 'true' : 'false');
+    if (settings.soundEnabled) soundSwitch.classList.add('checked');
+
+    const thumb = el('span', 'toggle-thumb');
+    thumb.setAttribute('aria-hidden', 'true');
+    const stateText = el(
+      'span',
+      'toggle-text',
+      settings.soundEnabled ? i18n.t('settingsSoundOn') : i18n.t('settingsSoundOff'),
+    );
+    soundSwitch.append(thumb, stateText);
+    soundSwitch.addEventListener('click', () => {
+      const next = !settings.soundEnabled;
+      callbacks.onUpdateSettings({ soundEnabled: next });
+      if (next) callbacks.onVolumePreview();
+    });
+    soundToggleRow.append(soundLabel, soundSwitch);
+    soundSec.appendChild(soundToggleRow);
+
+    const volumeRow = el('div', 'setting-row setting-row-volume');
+    const volumeLabel = el('label', 'setting-label', i18n.t('settingsVolumeLabel'));
+    volumeLabel.htmlFor = 'setting-volume';
+
+    const sliderWrap = el('div', 'setting-slider-wrap');
+    const volumeInput = el('input', 'setting-slider');
+    volumeInput.type = 'range';
+    volumeInput.id = 'setting-volume';
+    volumeInput.dataset.testid = 'setting-sound-volume';
+    volumeInput.min = '0';
+    volumeInput.max = '100';
+    volumeInput.step = '5';
+    volumeInput.value = String(settings.soundVolume);
+    volumeInput.disabled = !settings.soundEnabled;
+    volumeInput.setAttribute('aria-label', i18n.t('settingsVolumeLabel'));
+
+    const volumeVal = el('span', 'setting-slider-value', `${settings.soundVolume}%`);
+    volumeVal.dataset.testid = 'setting-sound-volume-value';
+
+    volumeInput.addEventListener('input', () => {
+      const val = Number(volumeInput.value);
+      volumeVal.textContent = `${val}%`;
+      callbacks.onUpdateSettings({ soundVolume: val });
+    });
+    volumeInput.addEventListener('change', () => {
+      callbacks.onVolumePreview();
+    });
+
+    sliderWrap.append(volumeInput, volumeVal);
+    volumeRow.append(volumeLabel, sliderWrap);
+    soundSec.appendChild(volumeRow);
+    body.appendChild(soundSec);
+
+    // Animations section
+    const animSec = el('div', 'dialog-section');
+    animSec.appendChild(el('h3', undefined, i18n.t('settingsSectionMotion')));
+    const animRow = el('div', 'setting-row');
+    const animLabel = el('label', 'setting-label', i18n.t('settingsAnimationsLabel'));
+    animLabel.htmlFor = 'setting-animations';
+
+    const animSelect = el('select', 'setting-select');
+    animSelect.id = 'setting-animations';
+    animSelect.dataset.testid = 'setting-animations';
+    for (const [val, label] of [
+      ['system', i18n.t('settingsOptionSystem')],
+      ['reduced', i18n.t('settingsAnimationsReduced')],
+      ['full', i18n.t('settingsAnimationsFull')],
+    ] as const) {
+      const opt = el('option', undefined, label);
+      opt.value = val;
+      if (settings.animations === val) opt.selected = true;
+      animSelect.appendChild(opt);
+    }
+    animSelect.addEventListener('change', () => {
+      callbacks.onUpdateSettings({ animations: animSelect.value as AnimationSetting });
+    });
+
+    animRow.append(animLabel, animSelect);
+    animSec.appendChild(animRow);
+    body.appendChild(animSec);
+
+    // Backup export / import section
+    const backupSec = el('div', 'dialog-section');
+    backupSec.appendChild(el('h3', undefined, i18n.t('settingsSectionBackup')));
+    backupSec.appendChild(el('p', 'install-hint', i18n.t('settingsBackupHint')));
+
+    const backupRow = el('div', 'dialog-btn-row');
+    backupRow.style.marginTop = '10px';
+
+    const exportBtn = el('button', 'btn', i18n.t('btnExportBackup'));
+    exportBtn.type = 'button';
+    exportBtn.dataset.testid = 'btn-export-backup';
+    exportBtn.addEventListener('click', () => callbacks.onExportBackup());
+
+    const fileInput = el('input');
+    fileInput.type = 'file';
+    fileInput.accept = '.json,application/json';
+    fileInput.hidden = true;
+    fileInput.dataset.testid = 'input-import-backup';
+    fileInput.addEventListener('change', () => {
+      const file = fileInput.files?.[0];
+      fileInput.value = '';
+      if (file) {
+        callbacks.onImportBackupFile(file);
+      }
+    });
+
+    const importBtn = el('button', 'btn', i18n.t('btnImportBackup'));
+    importBtn.type = 'button';
+    importBtn.dataset.testid = 'btn-import-backup';
+    importBtn.addEventListener('click', () => fileInput.click());
+
+    backupRow.append(exportBtn, importBtn, fileInput);
+    backupSec.appendChild(backupRow);
+    body.appendChild(backupSec);
+
+    panel.appendChild(body);
+    return panel;
+  }
+
+  function buildHowToPlayPanel(): HTMLElement {
+    const panel = el('div', 'dialog-panel');
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    panel.setAttribute('aria-labelledby', 'howto-dialog-title');
+    panel.dataset.testid = 'dialog-how-to-play';
+
+    const header = el('div', 'dialog-header');
+    const title = el('h2', 'dialog-title', i18n.t('howToPlayTitle'));
+    title.id = 'howto-dialog-title';
+    const closeBtn = el('button', 'btn', i18n.t('btnClose'));
+    closeBtn.type = 'button';
+    closeBtn.dataset.testid = 'btn-howto-close';
+    closeBtn.addEventListener('click', () => callbacks.onCloseHowToPlay(howToPlayFromMenu));
+    header.append(title, closeBtn);
+    panel.appendChild(header);
+
+    const body = el('div', 'dialog-body');
+
+    const rulesSec = el('div', 'dialog-section');
+    rulesSec.appendChild(el('h3', undefined, i18n.t('howToPlayRulesHeading')));
+    const rulesList = el('ul', 'howto-list');
+    for (const key of [
+      'howToPlayRuleGoal',
+      'howToPlayRuleTableau',
+      'howToPlayRuleStock',
+      'howToPlayRuleLevels',
+    ] as const) {
+      rulesList.appendChild(el('li', undefined, i18n.t(key)));
+    }
+    rulesSec.appendChild(rulesList);
+    body.appendChild(rulesSec);
+
+    const controlsSec = el('div', 'dialog-section');
+    controlsSec.appendChild(el('h3', undefined, i18n.t('howToPlayControlsHeading')));
+    const controlsList = el('ul', 'howto-list');
+    for (const key of [
+      'howToPlayControlMouse',
+      'howToPlayControlTouch',
+      'howToPlayControlKeyboard',
+    ] as const) {
+      controlsList.appendChild(el('li', undefined, i18n.t(key)));
+    }
+    controlsSec.appendChild(controlsList);
+    body.appendChild(controlsSec);
+
+    panel.appendChild(body);
+
+    const actions = el('div', 'dialog-actions');
+    const doneBtn = el('button', 'btn btn-primary', i18n.t('btnHowToPlayDone'));
+    doneBtn.type = 'button';
+    doneBtn.dataset.testid = 'btn-tutorial-close';
+    doneBtn.addEventListener('click', () => callbacks.onCloseHowToPlay(howToPlayFromMenu));
+    actions.appendChild(doneBtn);
+    panel.appendChild(actions);
+
     return panel;
   }
 
@@ -313,6 +673,74 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
       }
     },
 
+    openSettings(settings) {
+      const panel = buildSettingsPanel(settings);
+      showPanel('settings', panel, '[data-testid="setting-language"]');
+    },
+
+    refreshSettings(settings) {
+      if (activeDialog !== 'settings') return;
+      const prevTestId =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement.dataset.testid
+          : undefined;
+      const panel = buildSettingsPanel(settings);
+      backdrop.innerHTML = '';
+      backdrop.appendChild(panel);
+      if (prevTestId) {
+        panel.querySelector<HTMLElement>(`[data-testid="${prevTestId}"]`)?.focus();
+      }
+    },
+
+    openHowToPlay(openedFromMenu) {
+      howToPlayFromMenu = openedFromMenu;
+      const panel = buildHowToPlayPanel();
+      showPanel('how-to-play', panel, '[data-testid="btn-tutorial-close"]');
+    },
+
+    openConfirmRestart(movesMade) {
+      const panel = el('div', 'dialog-panel');
+      panel.setAttribute('role', 'dialog');
+      panel.setAttribute('aria-modal', 'true');
+      panel.setAttribute('aria-labelledby', 'confirm-restart-title');
+      panel.dataset.testid = 'dialog-confirm-restart';
+
+      const header = el('div', 'dialog-header');
+      const title = el('h2', 'dialog-title', i18n.t('confirmRestartTitle'));
+      title.id = 'confirm-restart-title';
+      header.appendChild(title);
+      panel.appendChild(header);
+
+      const body = el(
+        'div',
+        'dialog-body',
+        movesMade > 0
+          ? i18n.t('confirmRestartBodyWithLoss')
+          : i18n.t('confirmRestartBodyNoLoss'),
+      );
+      panel.appendChild(body);
+
+      const actions = el('div', 'dialog-actions');
+      const cancelBtn = el('button', 'btn', i18n.t('btnCancel'));
+      cancelBtn.type = 'button';
+      cancelBtn.dataset.testid = 'btn-cancel-restart';
+      cancelBtn.addEventListener('click', () => callbacks.onCancelRestart());
+
+      const confirmBtn = el(
+        'button',
+        movesMade > 0 ? 'btn btn-danger' : 'btn btn-primary',
+        i18n.t('btnConfirmRestart'),
+      );
+      confirmBtn.type = 'button';
+      confirmBtn.dataset.testid = 'btn-confirm-restart';
+      confirmBtn.addEventListener('click', () => callbacks.onConfirmRestart());
+
+      actions.append(cancelBtn, confirmBtn);
+      panel.appendChild(actions);
+
+      showPanel('confirm-restart', panel, '[data-testid="btn-cancel-restart"]');
+    },
+
     openConfirmGiveUp() {
       const panel = el('div', 'dialog-panel');
       panel.setAttribute('role', 'dialog');
@@ -321,25 +749,21 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
       panel.dataset.testid = 'dialog-confirm-give-up';
 
       const header = el('div', 'dialog-header');
-      const title = el('h2', 'dialog-title', 'Spiel aufgeben?');
+      const title = el('h2', 'dialog-title', i18n.t('confirmGiveUpTitle'));
       title.id = 'confirm-giveup-title';
       header.appendChild(title);
       panel.appendChild(header);
 
-      const body = el(
-        'div',
-        'dialog-body',
-        'Das laufende Spiel wird als verloren gewertet. Möchtest du wirklich aufgeben?',
-      );
+      const body = el('div', 'dialog-body', i18n.t('confirmGiveUpBody'));
       panel.appendChild(body);
 
       const actions = el('div', 'dialog-actions');
-      const cancelBtn = el('button', 'btn', 'Abbrechen');
+      const cancelBtn = el('button', 'btn', i18n.t('btnCancel'));
       cancelBtn.type = 'button';
       cancelBtn.dataset.testid = 'btn-cancel-give-up';
       cancelBtn.addEventListener('click', () => callbacks.onCancelGiveUp());
 
-      const confirmBtn = el('button', 'btn btn-danger', 'Ja, aufgeben');
+      const confirmBtn = el('button', 'btn btn-danger', i18n.t('btnConfirmGiveUp'));
       confirmBtn.type = 'button';
       confirmBtn.dataset.testid = 'btn-confirm-give-up';
       confirmBtn.addEventListener('click', () => callbacks.onConfirmGiveUp());
@@ -358,25 +782,21 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
       panel.dataset.testid = 'dialog-confirm-delete-profile';
 
       const header = el('div', 'dialog-header');
-      const title = el('h2', 'dialog-title', 'Profil wirklich löschen?');
+      const title = el('h2', 'dialog-title', i18n.t('confirmDeleteTitle'));
       title.id = 'confirm-delete-title';
       header.appendChild(title);
       panel.appendChild(header);
 
-      const body = el(
-        'div',
-        'dialog-body',
-        'Deine aktuelle Stufe, die gesamte Statistik und das laufende Spiel gehen unwiderruflich verloren. Danach startet ein neues Profil auf Stufe 1.',
-      );
+      const body = el('div', 'dialog-body', i18n.t('confirmDeleteBody'));
       panel.appendChild(body);
 
       const actions = el('div', 'dialog-actions');
-      const cancelBtn = el('button', 'btn', 'Abbrechen');
+      const cancelBtn = el('button', 'btn', i18n.t('btnCancel'));
       cancelBtn.type = 'button';
       cancelBtn.dataset.testid = 'btn-cancel-delete-profile';
       cancelBtn.addEventListener('click', () => callbacks.onCancelDeleteProfile());
 
-      const confirmBtn = el('button', 'btn btn-danger', 'Profil endgültig löschen');
+      const confirmBtn = el('button', 'btn btn-danger', i18n.t('btnConfirmDelete'));
       confirmBtn.type = 'button';
       confirmBtn.dataset.testid = 'btn-confirm-delete-profile';
       confirmBtn.addEventListener('click', () => callbacks.onConfirmDeleteProfile());
@@ -387,6 +807,50 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
       showPanel('confirm-delete-profile', panel, '[data-testid="btn-cancel-delete-profile"]');
     },
 
+    openConfirmImport(preview) {
+      const panel = el('div', 'dialog-panel');
+      panel.setAttribute('role', 'dialog');
+      panel.setAttribute('aria-modal', 'true');
+      panel.setAttribute('aria-labelledby', 'confirm-import-title');
+      panel.dataset.testid = 'dialog-confirm-import';
+
+      const header = el('div', 'dialog-header');
+      const title = el('h2', 'dialog-title', i18n.t('confirmImportTitle'));
+      title.id = 'confirm-import-title';
+      header.appendChild(title);
+      panel.appendChild(header);
+
+      const body = el('div', 'dialog-body');
+      body.appendChild(el('p', undefined, i18n.t('confirmImportBody')));
+      const summary = el(
+        'p',
+        'install-hint',
+        i18n.t('confirmImportSummary', {
+          level: preview.level,
+          moves: i18n.moves(preview.moves),
+          played: preview.totalPlayed,
+        }),
+      );
+      body.appendChild(summary);
+      panel.appendChild(body);
+
+      const actions = el('div', 'dialog-actions');
+      const cancelBtn = el('button', 'btn', i18n.t('btnCancel'));
+      cancelBtn.type = 'button';
+      cancelBtn.dataset.testid = 'btn-cancel-import';
+      cancelBtn.addEventListener('click', () => callbacks.onCancelImportBackup());
+
+      const confirmBtn = el('button', 'btn btn-primary', i18n.t('btnConfirmImport'));
+      confirmBtn.type = 'button';
+      confirmBtn.dataset.testid = 'btn-confirm-import';
+      confirmBtn.addEventListener('click', () => callbacks.onConfirmImportBackup());
+
+      actions.append(cancelBtn, confirmBtn);
+      panel.appendChild(actions);
+
+      showPanel('confirm-import', panel, '[data-testid="btn-cancel-import"]');
+    },
+
     openStuck(undosLeft) {
       const panel = el('div', 'dialog-panel');
       panel.setAttribute('role', 'dialog');
@@ -395,35 +859,35 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
       panel.dataset.testid = 'dialog-stuck';
 
       const header = el('div', 'dialog-header');
-      const title = el('h2', 'dialog-title', 'Kein Zug mehr möglich');
+      const title = el('h2', 'dialog-title', i18n.t('stuckTitle'));
       title.id = 'stuck-dialog-title';
       header.appendChild(title);
       panel.appendChild(header);
 
-      const body = el(
-        'div',
-        'dialog-body',
-        'Es gibt keinen sinnvollen Zug mehr. Du kannst den letzten Zug zurücknehmen oder aufgeben.',
-      );
+      const body = el('div', 'dialog-body', i18n.t('stuckBody'));
       panel.appendChild(body);
 
       const actions = el('div', 'dialog-actions-end');
       if (undosLeft > 0) {
-        const undoBtn = el('button', 'btn btn-primary', `Zurück (${undosLeft})`);
+        const undoBtn = el('button', 'btn btn-primary', i18n.t('btnUndo', { count: undosLeft }));
         undoBtn.type = 'button';
         undoBtn.dataset.testid = 'btn-stuck-undo';
         undoBtn.addEventListener('click', () => callbacks.onStuckUndo());
         actions.appendChild(undoBtn);
       }
 
-      const giveUpBtn = el('button', 'btn btn-danger', 'Aufgeben');
+      const giveUpBtn = el('button', 'btn btn-danger', i18n.t('btnGiveUp'));
       giveUpBtn.type = 'button';
       giveUpBtn.dataset.testid = 'btn-stuck-give-up';
       giveUpBtn.addEventListener('click', () => callbacks.onStuckGiveUp());
       actions.appendChild(giveUpBtn);
 
       panel.appendChild(actions);
-      showPanel('stuck', panel, undosLeft > 0 ? '[data-testid="btn-stuck-undo"]' : '[data-testid="btn-stuck-give-up"]');
+      showPanel(
+        'stuck',
+        panel,
+        undosLeft > 0 ? '[data-testid="btn-stuck-undo"]' : '[data-testid="btn-stuck-give-up"]',
+      );
     },
 
     openWon(game) {
@@ -438,7 +902,7 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
       const title = el(
         'h2',
         'dialog-title',
-        isFinalLevel ? 'Herzlichen Glückwunsch!' : 'Gewonnen!',
+        isFinalLevel ? i18n.t('wonTitleFinal') : i18n.t('wonTitleNormal'),
       );
       title.id = 'won-dialog-title';
       header.appendChild(title);
@@ -450,16 +914,16 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
           'p',
           undefined,
           isFinalLevel
-            ? 'Du hast Stufe 8 (Meister) erfolgreich gemeistert und alle 52 Karten abgelegt!'
-            : `Alle 52 Karten auf Stufe ${game.level} abgelegt.`,
+            ? i18n.t('wonBodyFinal')
+            : i18n.t('wonBodyNormal', { level: game.level }),
         ),
       );
 
       const summary = el('div', 'summary-grid');
       for (const [label, value] of [
-        ['Stufe', String(game.level)],
-        ['Zeit', formatDuration(game.elapsedMs)],
-        ['Züge', String(game.moves)],
+        [i18n.t('summaryLevel'), String(game.level)],
+        [i18n.t('summaryTime'), formatDuration(game.elapsedMs)],
+        [i18n.t('summaryMoves'), String(game.moves)],
       ] as const) {
         const item = el('div', 'summary-item');
         item.append(el('span', 'summary-label', label), el('span', 'summary-value', value));
@@ -470,7 +934,11 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
 
       const actions = el('div', 'dialog-actions-end');
       if (!isFinalLevel) {
-        const nextBtn = el('button', 'btn btn-primary', `Weiter zu Stufe ${game.level + 1}`);
+        const nextBtn = el(
+          'button',
+          'btn btn-primary',
+          i18n.t('btnNextLevel', { level: game.level + 1 }),
+        );
         nextBtn.type = 'button';
         nextBtn.dataset.testid = 'btn-next-level';
         nextBtn.addEventListener('click', () => callbacks.onNextLevel());
@@ -480,7 +948,7 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
       const retryBtn = el(
         'button',
         isFinalLevel ? 'btn btn-primary' : 'btn',
-        `Stufe ${game.level} nochmal`,
+        i18n.t('btnRetryLevel', { level: game.level }),
       );
       retryBtn.type = 'button';
       retryBtn.dataset.testid = 'btn-retry-level';
@@ -504,21 +972,19 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
       panel.dataset.testid = 'dialog-lost';
 
       const header = el('div', 'dialog-header');
-      const title = el('h2', 'dialog-title', 'Spiel verloren');
+      const title = el('h2', 'dialog-title', i18n.t('lostTitle'));
       title.id = 'lost-dialog-title';
       header.appendChild(title);
       panel.appendChild(header);
 
       const body = el('div', 'dialog-body');
-      body.appendChild(
-        el('p', undefined, `Stufe ${game.level} konnte diesmal nicht abgeschlossen werden.`),
-      );
+      body.appendChild(el('p', undefined, i18n.t('lostBody', { level: game.level })));
 
       const summary = el('div', 'summary-grid');
       for (const [label, value] of [
-        ['Stufe', String(game.level)],
-        ['Zeit', formatDuration(game.elapsedMs)],
-        ['Züge', String(game.moves)],
+        [i18n.t('summaryLevel'), String(game.level)],
+        [i18n.t('summaryTime'), formatDuration(game.elapsedMs)],
+        [i18n.t('summaryMoves'), String(game.moves)],
       ] as const) {
         const item = el('div', 'summary-item');
         item.append(el('span', 'summary-label', label), el('span', 'summary-value', value));
@@ -528,14 +994,18 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
       panel.appendChild(body);
 
       const actions = el('div', 'dialog-actions-end');
-      const retryBtn = el('button', 'btn btn-primary', `Stufe ${game.level} nochmal`);
+      const retryBtn = el(
+        'button',
+        'btn btn-primary',
+        i18n.t('btnRetryLevel', { level: game.level }),
+      );
       retryBtn.type = 'button';
       retryBtn.dataset.testid = 'btn-retry-level';
       retryBtn.addEventListener('click', () => callbacks.onRetryLevel());
       actions.appendChild(retryBtn);
 
       if (canStepDown) {
-        const downBtn = el('button', 'btn', 'Eine Stufe runter');
+        const downBtn = el('button', 'btn', i18n.t('btnPreviousLevel'));
         downBtn.type = 'button';
         downBtn.dataset.testid = 'btn-previous-level';
         downBtn.addEventListener('click', () => callbacks.onPreviousLevel());
@@ -562,10 +1032,18 @@ export function createDialogManager(callbacks: DialogCallbacks): DialogManager {
       }
       if (activeDialog === 'menu') {
         callbacks.onCloseMenu();
+      } else if (activeDialog === 'settings') {
+        callbacks.onCloseSettings(false);
+      } else if (activeDialog === 'how-to-play') {
+        callbacks.onCloseHowToPlay(howToPlayFromMenu);
+      } else if (activeDialog === 'confirm-restart') {
+        callbacks.onCancelRestart();
       } else if (activeDialog === 'confirm-give-up') {
         callbacks.onCancelGiveUp();
       } else if (activeDialog === 'confirm-delete-profile') {
         callbacks.onCancelDeleteProfile();
+      } else if (activeDialog === 'confirm-import') {
+        callbacks.onCancelImportBackup();
       }
       return true;
     },

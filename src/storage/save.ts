@@ -8,6 +8,7 @@ import {
   type TableauCard,
   type UndoSnapshot,
 } from '../game/types';
+import type { LanguageSetting } from '../i18n';
 import type { LevelStats } from '../ui/dialogs';
 
 export const SOLITAIRE_PREFIX = 'solitaire:';
@@ -15,6 +16,26 @@ export const SAVE_KEY = 'solitaire:save';
 export const BROKEN_SAVE_KEY = 'solitaire:save-broken';
 export const UPDATED_FROM_KEY = 'solitaire:updated-from';
 export const CURRENT_SCHEMA = 1;
+
+const MAX_BACKUP_BYTES = 5 * 1024 * 1024;
+
+export type AnimationSetting = 'system' | 'reduced' | 'full';
+
+export interface AppSettings {
+  language: LanguageSetting;
+  soundEnabled: boolean;
+  soundVolume: number;
+  animations: AnimationSetting;
+  tutorialSeen: boolean;
+}
+
+export const DEFAULT_SETTINGS: Readonly<AppSettings> = {
+  language: 'system',
+  soundEnabled: true,
+  soundVolume: 60,
+  animations: 'system',
+  tutorialSeen: false,
+};
 
 export interface ProfileSettings {
   [key: string]: boolean | number | string | null;
@@ -33,6 +54,7 @@ export interface SaveProfile {
 export interface LoadProfileResult {
   profile: SaveProfile;
   recoveredFromBroken: boolean;
+  isNewProfile: boolean;
 }
 
 export interface StorageLike {
@@ -57,6 +79,151 @@ function isNonNegativeInt(value: unknown): value is number {
 
 function isValidStatus(value: unknown): value is GameStatus {
   return value === 'playing' || value === 'stuck' || value === 'won' || value === 'lost';
+}
+
+function isLanguageSetting(value: unknown): value is LanguageSetting {
+  return value === 'system' || value === 'de' || value === 'en';
+}
+
+function isAnimationSetting(value: unknown): value is AnimationSetting {
+  return value === 'system' || value === 'reduced' || value === 'full';
+}
+
+export function readSettings(raw: ProfileSettings | undefined | null): AppSettings {
+  const source = raw ?? {};
+  const language: LanguageSetting = isLanguageSetting(source.language)
+    ? source.language
+    : DEFAULT_SETTINGS.language;
+  const soundEnabled: boolean =
+    typeof source.soundEnabled === 'boolean' ? source.soundEnabled : DEFAULT_SETTINGS.soundEnabled;
+  const soundVolume: number =
+    typeof source.soundVolume === 'number' && Number.isFinite(source.soundVolume)
+      ? Math.max(0, Math.min(100, Math.round(source.soundVolume)))
+      : DEFAULT_SETTINGS.soundVolume;
+  const animations: AnimationSetting = isAnimationSetting(source.animations)
+    ? source.animations
+    : DEFAULT_SETTINGS.animations;
+  const tutorialSeen: boolean =
+    typeof source.tutorialSeen === 'boolean' ? source.tutorialSeen : DEFAULT_SETTINGS.tutorialSeen;
+
+  return {
+    language,
+    soundEnabled,
+    soundVolume,
+    animations,
+    tutorialSeen,
+  };
+}
+
+export function applySettingsPatch(
+  profile: SaveProfile,
+  patch: Partial<AppSettings>,
+): AppSettings {
+  const merged = readSettings({
+    ...profile.settings,
+    ...patch,
+  });
+  profile.settings = {
+    ...profile.settings,
+    language: merged.language,
+    soundEnabled: merged.soundEnabled,
+    soundVolume: merged.soundVolume,
+    animations: merged.animations,
+    tutorialSeen: merged.tutorialSeen,
+  };
+  return merged;
+}
+
+export function hasProfileProgress(profile: SaveProfile): boolean {
+  if (profile.currentLevel > 1 || profile.highestLevel > 1) return true;
+  if (
+    profile.game.moves > 0 ||
+    profile.game.elapsedMs > 0 ||
+    profile.game.status !== 'playing' ||
+    profile.game.history.length > 0
+  ) {
+    return true;
+  }
+  for (const entry of Object.values(profile.stats)) {
+    if (entry.played > 0 || entry.won > 0) {
+      return true;
+    }
+  }
+  let totalSeeds = 0;
+  for (const list of Object.values(profile.playedSeeds)) {
+    totalSeeds += list.length;
+  }
+  return totalSeeds > 1;
+}
+
+export function shouldShowInitialTutorial(loadResult: LoadProfileResult): boolean {
+  if (loadResult.recoveredFromBroken) return false;
+  const settings = readSettings(loadResult.profile.settings);
+  if (settings.tutorialSeen) return false;
+  if (!loadResult.isNewProfile && hasProfileProgress(loadResult.profile)) return false;
+  return true;
+}
+
+export function restartSameDeal(profile: SaveProfile): {
+  profile: SaveProfile;
+  countedLoss: boolean;
+} {
+  const currentGame = profile.game;
+  const nextStats: Record<string, LevelStats> = {};
+  for (const [k, v] of Object.entries(profile.stats)) {
+    nextStats[k] = { played: v.played, won: v.won, bestTimeMs: v.bestTimeMs };
+  }
+
+  let countedLoss = false;
+  if (currentGame.moves > 0 && !currentGame.countedInStats) {
+    const key = String(currentGame.level);
+    const entry = nextStats[key] ?? { played: 0, won: 0, bestTimeMs: null };
+    entry.played += 1;
+    nextStats[key] = entry;
+    countedLoss = true;
+  }
+
+  const freshGame = createGame(currentGame.level, currentGame.seed);
+  return {
+    profile: {
+      ...profile,
+      stats: nextStats,
+      game: freshGame,
+    },
+    countedLoss,
+  };
+}
+
+export function formatBackupFilename(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `solitaire-backup-${y}-${m}-${d}.json`;
+}
+
+export function serializeBackup(profile: SaveProfile): string {
+  const payload: SaveProfile = {
+    schema: CURRENT_SCHEMA,
+    currentLevel: profile.currentLevel,
+    highestLevel: profile.highestLevel,
+    playedSeeds: profile.playedSeeds,
+    stats: profile.stats,
+    settings: profile.settings,
+    game: cloneGameState(profile.game),
+  };
+  return `${JSON.stringify(payload, null, 2)}\n`;
+}
+
+export function parseBackupJson(rawText: string): SaveProfile | null {
+  if (typeof rawText !== 'string' || rawText.length === 0 || rawText.length > MAX_BACKUP_BYTES) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(rawText);
+    return validateAndMigrateProfile(parsed);
+  } catch {
+    return null;
+  }
 }
 
 function validateCardSet(
@@ -218,7 +385,12 @@ function normalizePlayedSeeds(raw: unknown): Record<string, number[]> {
       const deduped: number[] = [];
       const seen = new Set<number>();
       for (const item of list) {
-        if (typeof item === 'number' && Number.isInteger(item) && allowed.has(item) && !seen.has(item)) {
+        if (
+          typeof item === 'number' &&
+          Number.isInteger(item) &&
+          allowed.has(item) &&
+          !seen.has(item)
+        ) {
           seen.add(item);
           deduped.push(item);
         }
@@ -235,12 +407,30 @@ function normalizeSettings(raw: unknown): ProfileSettings {
   for (const [k, v] of Object.entries(raw)) {
     if (
       typeof v === 'boolean' ||
-      typeof v === 'number' ||
+      (typeof v === 'number' && Number.isFinite(v)) ||
       typeof v === 'string' ||
       v === null
     ) {
       result[k] = v;
     }
+  }
+  if ('language' in result && !isLanguageSetting(result.language)) {
+    result.language = DEFAULT_SETTINGS.language;
+  }
+  if ('soundEnabled' in result && typeof result.soundEnabled !== 'boolean') {
+    result.soundEnabled = DEFAULT_SETTINGS.soundEnabled;
+  }
+  if ('soundVolume' in result) {
+    result.soundVolume =
+      typeof result.soundVolume === 'number' && Number.isFinite(result.soundVolume)
+        ? Math.max(0, Math.min(100, Math.round(result.soundVolume)))
+        : DEFAULT_SETTINGS.soundVolume;
+  }
+  if ('animations' in result && !isAnimationSetting(result.animations)) {
+    result.animations = DEFAULT_SETTINGS.animations;
+  }
+  if ('tutorialSeen' in result && typeof result.tutorialSeen !== 'boolean') {
+    delete result.tutorialSeen;
   }
   return result;
 }
@@ -373,7 +563,7 @@ export function validateAndMigrateProfile(raw: unknown): SaveProfile | null {
     playedSeeds[levelKey]!.push(game.seed);
   }
 
-  return {
+  const profile: SaveProfile = {
     schema: CURRENT_SCHEMA,
     currentLevel,
     highestLevel,
@@ -382,6 +572,13 @@ export function validateAndMigrateProfile(raw: unknown): SaveProfile | null {
     settings,
     game,
   };
+
+  // Existing profiles with progress that predate tutorialSeen must not auto-show the tutorial
+  if (typeof profile.settings.tutorialSeen !== 'boolean' && hasProfileProgress(profile)) {
+    profile.settings.tutorialSeen = true;
+  }
+
+  return profile;
 }
 
 export function saveProfile(profile: SaveProfile, storage: StorageLike = window.localStorage): void {
@@ -409,13 +606,13 @@ export function loadProfile(
   try {
     raw = storage.getItem(SAVE_KEY);
   } catch {
-    return { profile: createFreshProfile(randomFn), recoveredFromBroken: false };
+    return { profile: createFreshProfile(randomFn), recoveredFromBroken: false, isNewProfile: true };
   }
 
   if (raw === null) {
     const fresh = createFreshProfile(randomFn);
     saveProfile(fresh, storage);
-    return { profile: fresh, recoveredFromBroken: false };
+    return { profile: fresh, recoveredFromBroken: false, isNewProfile: true };
   }
 
   try {
@@ -426,7 +623,7 @@ export function loadProfile(
       if (isRecord(parsed) && parsed.schema !== CURRENT_SCHEMA) {
         saveProfile(validated, storage);
       }
-      return { profile: validated, recoveredFromBroken: false };
+      return { profile: validated, recoveredFromBroken: false, isNewProfile: false };
     }
   } catch {
     // Fall through to broken-save recovery
@@ -439,8 +636,9 @@ export function loadProfile(
     // Ignore backup write error
   }
   const fresh = createFreshProfile(randomFn);
+  fresh.settings.tutorialSeen = true;
   saveProfile(fresh, storage);
-  return { profile: fresh, recoveredFromBroken: true };
+  return { profile: fresh, recoveredFromBroken: true, isNewProfile: false };
 }
 
 /**

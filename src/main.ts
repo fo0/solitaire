@@ -1,8 +1,10 @@
 import './styles/main.css';
-import { getLevel, MAX_LEVEL, pickNextSeed } from './game/levels';
+import { createSoundController } from './audio/sound';
+import { MAX_LEVEL, pickNextSeed } from './game/levels';
 import {
   applyUndo,
   canAutoComplete,
+  canDrawStock,
   createGame,
   drawOrRecycleStock,
   giveUp,
@@ -13,22 +15,42 @@ import {
   nextAutoCompleteMove,
 } from './game/rules';
 import { findHint } from './game/solver';
-import type { GameState, HintMove } from './game/types';
+import { getRank, getSuit, type GameState, type HintMove } from './game/types';
+import { createI18n, resolveLocale } from './i18n';
 import { createInstallController } from './pwa/install';
 import { createUpdateController } from './pwa/updater';
 import {
+  applySettingsPatch,
   createFreshProfile,
   deleteSolitaireProfile,
+  formatBackupFilename,
   loadProfile,
+  parseBackupJson,
+  readSettings,
+  restartSameDeal,
   saveProfile,
+  serializeBackup,
+  shouldShowInitialTutorial,
+  type AnimationSetting,
+  type AppSettings,
   type SaveProfile,
 } from './storage/save';
 import { createBoardView } from './ui/board';
-import { createDialogManager } from './ui/dialogs';
+import { createDialogManager, type ImportPreviewInfo } from './ui/dialogs';
 import { formatDuration } from './ui/format';
 
-function prefersReducedMotion(): boolean {
+function isReducedMotionActive(setting: AnimationSetting): boolean {
+  if (setting === 'reduced') return true;
+  if (setting === 'full') return false;
   return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+}
+
+function getTotalPlayed(profile: SaveProfile): number {
+  let total = 0;
+  for (const entry of Object.values(profile.stats)) {
+    total += entry.played;
+  }
+  return total;
 }
 
 function bootstrap(): void {
@@ -37,6 +59,12 @@ function bootstrap(): void {
 
   const loaded = loadProfile();
   let profile: SaveProfile = loaded.profile;
+  let settings: AppSettings = readSettings(profile.settings);
+
+  const i18n = createI18n(
+    resolveLocale(settings.language, navigator.languages, navigator.language),
+  );
+  const sound = createSoundController(settings.soundEnabled, settings.soundVolume);
 
   let activeHint: HintMove | null = null;
   let autoCompleting = false;
@@ -44,9 +72,39 @@ function bootstrap(): void {
   let timerAnchorMs: number | null =
     profile.game.status === 'playing' && !document.hidden ? Date.now() : null;
   let persistRequested = false;
+  let pendingImportProfile: SaveProfile | null = null;
+  let lastAnnouncement = '';
 
   const installController = createInstallController();
   const updateController = createUpdateController();
+
+  // Visually hidden live announcer for screen readers
+  const announcer = document.createElement('div');
+  announcer.className = 'sr-only';
+  announcer.setAttribute('role', 'status');
+  announcer.setAttribute('aria-live', 'polite');
+  announcer.setAttribute('aria-atomic', 'true');
+  announcer.dataset.testid = 'sr-announcer';
+
+  function announce(message: string): void {
+    const text = message === lastAnnouncement ? `${message}\u00A0` : message;
+    lastAnnouncement = text;
+    announcer.textContent = text;
+  }
+
+  function applyDocumentSettings(): void {
+    const resolved = resolveLocale(settings.language, navigator.languages, navigator.language);
+    i18n.setLocale(resolved);
+    document.documentElement.lang = resolved;
+    document.documentElement.dataset.animations = settings.animations;
+    const metaDesc = document.querySelector<HTMLMetaElement>('meta[name="description"]');
+    if (metaDesc) {
+      metaDesc.content = i18n.t('appDescription');
+    }
+    sound.setConfig(settings.soundEnabled, settings.soundVolume);
+  }
+
+  applyDocumentSettings();
 
   // Shell DOM
   const shell = document.createElement('div');
@@ -94,7 +152,6 @@ function bootstrap(): void {
   installTopBtn.type = 'button';
   installTopBtn.className = 'btn btn-install';
   installTopBtn.dataset.testid = 'btn-topbar-install';
-  installTopBtn.textContent = 'Installieren';
   installTopBtn.hidden = true;
   installTopBtn.addEventListener('click', () => {
     void installController.triggerInstall();
@@ -105,12 +162,10 @@ function bootstrap(): void {
   menuBtn.className = 'btn';
   menuBtn.dataset.testid = 'btn-menu';
   const menuLabel = document.createElement('span');
-  menuLabel.textContent = 'Menü';
   const menuBadge = document.createElement('span');
   menuBadge.className = 'menu-update-badge';
   menuBadge.dataset.testid = 'menu-update-badge';
   menuBadge.textContent = '!';
-  menuBadge.setAttribute('aria-label', 'Update verfügbar');
   menuBadge.hidden = true;
   menuBtn.append(menuLabel, menuBadge);
 
@@ -189,8 +244,9 @@ function bootstrap(): void {
     syncStatusDialogs();
   }
 
-  function applyNextState(next: GameState | null): void {
-    if (!next) return;
+  function applyNextState(next: GameState | null): boolean {
+    if (!next) return false;
+    const prevStatus = profile.game.status;
     flushElapsedTime();
     next.elapsedMs = profile.game.elapsedMs;
     profile.game = next;
@@ -203,6 +259,17 @@ function bootstrap(): void {
     saveProfile(profile);
     renderAll();
     syncStatusDialogs();
+
+    if (prevStatus !== profile.game.status) {
+      if (profile.game.status === 'won') {
+        announce(i18n.t('srWon'));
+      } else if (profile.game.status === 'stuck') {
+        announce(i18n.t('srStuck'));
+      } else if (profile.game.status === 'lost') {
+        announce(i18n.t('srLost'));
+      }
+    }
+    return true;
   }
 
   function runAutoComplete(): void {
@@ -210,7 +277,13 @@ function bootstrap(): void {
     autoCompleting = true;
     activeHint = null;
     board.clearSelection();
+    announce(i18n.t('srAutoComplete'));
     renderAll();
+
+    const reduced = isReducedMotionActive(settings.animations);
+    if (reduced) {
+      sound.play('auto-complete');
+    }
 
     const step = (): void => {
       if (!autoCompleting) return;
@@ -236,14 +309,19 @@ function bootstrap(): void {
       if (profile.game.status === 'won') {
         stopAutoComplete();
         timerAnchorMs = null;
+        sound.play('win');
+        announce(i18n.t('srWon'));
         saveProfile(profile);
         renderAll();
         syncStatusDialogs();
         return;
       }
+      if (!reduced) {
+        sound.play('auto-complete', { rank: getRank(move.card) });
+      }
       saveProfile(profile);
       renderAll();
-      if (prefersReducedMotion()) {
+      if (isReducedMotionActive(settings.animations)) {
         step();
       } else {
         autoCompleteTimer = window.setTimeout(step, 35);
@@ -263,30 +341,269 @@ function bootstrap(): void {
     }
   }
 
+  function openMenuDialog(): void {
+    dialogs.openMenu(
+      profile.game,
+      profile.stats,
+      installController.getState(),
+      updateController.getState(),
+    );
+  }
+
   const board = createBoardView({
+    i18n,
+    isReducedMotion() {
+      return isReducedMotionActive(settings.animations);
+    },
     onStockClick() {
-      applyNextState(drawOrRecycleStock(profile.game));
+      const prev = profile.game;
+      const wasDraw = canDrawStock(prev);
+      const next = drawOrRecycleStock(prev);
+      if (applyNextState(next)) {
+        if (wasDraw) {
+          sound.play('stock-draw');
+          const topWaste = profile.game.waste[profile.game.waste.length - 1];
+          if (topWaste !== undefined && profile.game.status === 'playing') {
+            announce(i18n.t('srStockDrawn', { card: i18n.cardName(topWaste) }));
+          }
+        } else {
+          sound.play('stock-recycle');
+          if (profile.game.status === 'playing') {
+            announce(i18n.t('srStockRecycled'));
+          }
+        }
+      }
     },
     onWasteToFoundation() {
-      applyNextState(moveWasteToFoundation(profile.game));
+      const card = profile.game.waste[profile.game.waste.length - 1];
+      const next = moveWasteToFoundation(profile.game);
+      if (applyNextState(next) && card !== undefined) {
+        if (profile.game.status === 'won') {
+          sound.play('win');
+        } else {
+          sound.play('foundation', { rank: getRank(card) });
+          if (profile.game.status === 'playing') {
+            announce(
+              i18n.t('srMovedToFoundation', {
+                card: i18n.cardName(card),
+                suit: i18n.suitName(getSuit(card)),
+              }),
+            );
+          }
+        }
+      }
     },
     onWasteToTableau(toCol) {
-      applyNextState(moveWasteToTableau(profile.game, toCol));
+      const card = profile.game.waste[profile.game.waste.length - 1];
+      const next = moveWasteToTableau(profile.game, toCol);
+      if (applyNextState(next) && card !== undefined) {
+        sound.play('card-move');
+        if (profile.game.status === 'playing') {
+          announce(i18n.t('srMovedToTableau', { card: i18n.cardName(card), col: toCol + 1 }));
+        }
+      }
     },
     onTableauToFoundation(fromCol) {
-      applyNextState(moveTableauToFoundation(profile.game, fromCol));
+      const col = profile.game.tableau[fromCol]!;
+      const card = col[col.length - 1]?.card;
+      const willFlip = col.length >= 2 && !col[col.length - 2]!.faceUp;
+      const flippedCard = willFlip ? col[col.length - 2]!.card : undefined;
+      const next = moveTableauToFoundation(profile.game, fromCol);
+      if (applyNextState(next) && card !== undefined) {
+        if (profile.game.status === 'won') {
+          sound.play('win');
+        } else {
+          sound.play('foundation', { rank: getRank(card) });
+          if (willFlip) {
+            window.setTimeout(() => sound.play('card-flip'), 65);
+          }
+          if (profile.game.status === 'playing') {
+            const baseMsg = i18n.t('srMovedToFoundation', {
+              card: i18n.cardName(card),
+              suit: i18n.suitName(getSuit(card)),
+            });
+            announce(
+              flippedCard !== undefined
+                ? `${baseMsg}. ${i18n.t('srCardFlipped', { card: i18n.cardName(flippedCard) })}`
+                : baseMsg,
+            );
+          }
+        }
+      }
     },
     onTableauToTableau(fromCol, cardIndex, toCol) {
-      applyNextState(moveTableauToTableau(profile.game, fromCol, cardIndex, toCol));
+      const col = profile.game.tableau[fromCol]!;
+      const card = col[cardIndex]?.card;
+      const willFlip = cardIndex > 0 && !col[cardIndex - 1]!.faceUp;
+      const flippedCard = willFlip ? col[cardIndex - 1]!.card : undefined;
+      const next = moveTableauToTableau(profile.game, fromCol, cardIndex, toCol);
+      if (applyNextState(next) && card !== undefined) {
+        sound.play('card-move');
+        if (willFlip) {
+          window.setTimeout(() => sound.play('card-flip'), 65);
+        }
+        if (profile.game.status === 'playing') {
+          const baseMsg = i18n.t('srMovedToTableau', {
+            card: i18n.cardName(card),
+            col: toCol + 1,
+          });
+          announce(
+            flippedCard !== undefined
+              ? `${baseMsg}. ${i18n.t('srCardFlipped', { card: i18n.cardName(flippedCard) })}`
+              : baseMsg,
+          );
+        }
+      }
     },
     onAutoComplete() {
       runAutoComplete();
     },
+    onInvalidDrop() {
+      sound.play('invalid-drop');
+      announce(i18n.t('srInvalidMove'));
+    },
+    onSelectionChange(selectedCard) {
+      if (selectedCard !== null) {
+        announce(i18n.t('srCardSelected', { card: i18n.cardName(selectedCard) }));
+      } else {
+        announce(i18n.t('srSelectionCleared'));
+      }
+    },
   });
 
   const dialogs = createDialogManager({
+    i18n,
     onCloseMenu() {
       dialogs.closeAll();
+    },
+    onOpenSettings() {
+      dialogs.openSettings(settings);
+    },
+    onCloseSettings(returnToMenu) {
+      if (returnToMenu) {
+        openMenuDialog();
+      } else {
+        dialogs.closeAll();
+      }
+    },
+    onUpdateSettings(patch) {
+      const prevLocale = i18n.getLocale();
+      settings = applySettingsPatch(profile, patch);
+      applyDocumentSettings();
+      saveProfile(profile);
+      renderAll();
+      if (
+        prevLocale !== i18n.getLocale() ||
+        'soundEnabled' in patch ||
+        'animations' in patch ||
+        'language' in patch
+      ) {
+        dialogs.refreshSettings(settings);
+      }
+    },
+    onVolumePreview() {
+      sound.play('hint');
+    },
+    onOpenHowToPlay() {
+      dialogs.openHowToPlay(true);
+    },
+    onCloseHowToPlay(returnToMenu) {
+      if (!settings.tutorialSeen) {
+        settings = applySettingsPatch(profile, { tutorialSeen: true });
+        saveProfile(profile);
+      }
+      if (returnToMenu) {
+        openMenuDialog();
+      } else {
+        dialogs.closeAll();
+      }
+    },
+    onExportBackup() {
+      persistNow();
+      const json = serializeBackup(profile);
+      const filename = formatBackupFilename(new Date());
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      dialogs.showToast(i18n.t('toastBackupExported'));
+    },
+    onImportBackupFile(file) {
+      void file
+        .text()
+        .then((text) => {
+          const parsed = parseBackupJson(text);
+          if (!parsed) {
+            const msg = i18n.t('toastBackupInvalid');
+            dialogs.showToast(msg);
+            announce(msg);
+            return;
+          }
+          pendingImportProfile = parsed;
+          const preview: ImportPreviewInfo = {
+            level: parsed.game.level,
+            moves: parsed.game.moves,
+            totalPlayed: getTotalPlayed(parsed),
+          };
+          dialogs.openConfirmImport(preview);
+        })
+        .catch(() => {
+          const msg = i18n.t('toastBackupInvalid');
+          dialogs.showToast(msg);
+          announce(msg);
+        });
+    },
+    onConfirmImportBackup() {
+      if (!pendingImportProfile) {
+        dialogs.openSettings(settings);
+        return;
+      }
+      stopAutoComplete();
+      profile = pendingImportProfile;
+      pendingImportProfile = null;
+      settings = readSettings(profile.settings);
+      applyDocumentSettings();
+      activeHint = null;
+      timerAnchorMs = profile.game.status === 'playing' && !document.hidden ? Date.now() : null;
+      saveProfile(profile);
+      dialogs.closeAll();
+      board.clearSelection();
+      renderAll();
+      syncStatusDialogs();
+      const msg = i18n.t('toastBackupImported');
+      dialogs.showToast(msg);
+      announce(msg);
+    },
+    onCancelImportBackup() {
+      pendingImportProfile = null;
+      dialogs.openSettings(settings);
+    },
+    onRequestRestart() {
+      dialogs.openConfirmRestart(profile.game.moves);
+    },
+    onConfirmRestart() {
+      stopAutoComplete();
+      flushElapsedTime();
+      const restarted = restartSameDeal(profile);
+      profile = restarted.profile;
+      activeHint = null;
+      timerAnchorMs = document.hidden ? null : Date.now();
+      dialogs.closeAll();
+      board.clearSelection();
+      saveProfile(profile);
+      renderAll();
+      syncStatusDialogs();
+      const msg = i18n.t('toastRestarted');
+      dialogs.showToast(msg);
+      announce(msg);
+    },
+    onCancelRestart() {
+      openMenuDialog();
     },
     onRequestGiveUp() {
       dialogs.openConfirmGiveUp();
@@ -300,15 +617,11 @@ function bootstrap(): void {
       saveProfile(profile);
       dialogs.closeAll();
       renderAll();
+      announce(i18n.t('srLost'));
       dialogs.openLost(profile.game);
     },
     onCancelGiveUp() {
-      dialogs.openMenu(
-        profile.game,
-        profile.stats,
-        installController.getState(),
-        updateController.getState(),
-      );
+      openMenuDialog();
     },
     onRequestDeleteProfile() {
       dialogs.openConfirmDeleteProfile();
@@ -317,6 +630,8 @@ function bootstrap(): void {
       stopAutoComplete();
       deleteSolitaireProfile();
       profile = createFreshProfile();
+      settings = applySettingsPatch(profile, { tutorialSeen: true });
+      applyDocumentSettings();
       saveProfile(profile);
       activeHint = null;
       timerAnchorMs = document.hidden ? null : Date.now();
@@ -326,18 +641,16 @@ function bootstrap(): void {
       syncStatusDialogs();
     },
     onCancelDeleteProfile() {
-      dialogs.openMenu(
-        profile.game,
-        profile.stats,
-        installController.getState(),
-        updateController.getState(),
-      );
+      openMenuDialog();
     },
     onStuckUndo() {
       const undone = applyUndo(profile.game);
       if (undone) {
         dialogs.closeAll();
-        applyNextState(undone);
+        if (applyNextState(undone)) {
+          sound.play('card-move');
+          announce(i18n.t('srUndo'));
+        }
       }
     },
     onStuckGiveUp() {
@@ -348,6 +661,7 @@ function bootstrap(): void {
       saveProfile(profile);
       dialogs.closeAll();
       renderAll();
+      announce(i18n.t('srLost'));
       dialogs.openLost(profile.game);
     },
     onNextLevel() {
@@ -374,34 +688,40 @@ function bootstrap(): void {
 
   function renderHud(): void {
     const game = profile.game;
-    const lvlDef = getLevel(game.level);
     const installState = installController.getState();
     const updateState = updateController.getState();
 
-    hudLevel.textContent = `Stufe ${lvlDef.level} · ${lvlDef.name}`;
+    hudLevel.textContent = i18n.t('hudLevel', {
+      level: game.level,
+      name: i18n.levelName(game.level),
+    });
     hudTime.textContent = formatDuration(game.elapsedMs);
-    hudMoves.textContent = game.moves === 1 ? '1 Zug' : `${game.moves} Züge`;
+    hudMoves.textContent = i18n.moves(game.moves);
 
     if (game.passes !== null) {
       const remaining = Math.max(0, game.passes - game.pass + 1);
       hudPasses.hidden = false;
-      hudPasses.textContent = `Durchläufe: ${remaining}`;
-      hudPasses.title = `Durchlauf ${game.pass} von ${game.passes}`;
+      hudPasses.textContent = i18n.t('hudPasses', { remaining });
+      hudPasses.title = i18n.t('hudPassesTitle', { pass: game.pass, passes: game.passes });
     } else {
       hudPasses.hidden = true;
     }
 
-    hintBtn.textContent = `Tipp (${game.hintsLeft})`;
+    hintBtn.textContent = i18n.t('btnHint', { count: game.hintsLeft });
     hintBtn.disabled = autoCompleting || game.status !== 'playing' || game.hintsLeft <= 0;
 
-    undoBtn.textContent = `Zurück (${game.undosLeft})`;
+    undoBtn.textContent = i18n.t('btnUndo', { count: game.undosLeft });
     undoBtn.disabled =
       autoCompleting ||
       (game.status !== 'playing' && game.status !== 'stuck') ||
       game.undosLeft <= 0 ||
       game.history.length === 0;
 
+    installTopBtn.textContent = i18n.t('btnInstall');
     installTopBtn.hidden = !installState.canPromptInstall;
+
+    menuLabel.textContent = i18n.t('btnMenu');
+    menuBadge.setAttribute('aria-label', i18n.t('menuUpdateBadgeLabel'));
     menuBadge.hidden = updateState.status !== 'available';
   }
 
@@ -430,17 +750,58 @@ function bootstrap(): void {
     );
   });
 
+  window.addEventListener('languagechange', () => {
+    if (settings.language === 'system') {
+      applyDocumentSettings();
+      renderAll();
+      if (dialogs.getActiveDialog() === 'menu') {
+        dialogs.refreshMenu(
+          profile.game,
+          profile.stats,
+          installController.getState(),
+          updateController.getState(),
+        );
+      } else if (dialogs.getActiveDialog() === 'settings') {
+        dialogs.refreshSettings(settings);
+      }
+    }
+  });
+
   hintBtn.addEventListener('click', () => {
     if (autoCompleting || profile.game.status !== 'playing' || profile.game.hintsLeft <= 0) return;
     if (activeHint) return;
     const hint = findHint(profile.game);
-    if (!hint) return;
+    if (!hint) {
+      const msg = i18n.t('toastNoHint');
+      dialogs.showToast(msg);
+      announce(msg);
+      return;
+    }
     flushElapsedTime();
     profile.game.hintsLeft -= 1;
     activeHint = hint;
     board.clearSelection();
+    sound.play('hint');
     saveProfile(profile);
     renderAll();
+
+    if (hint.kind === 'stock') {
+      announce(i18n.t('srHintStock'));
+    } else if (hint.kind === 'tableau-to-foundation' || hint.kind === 'waste-to-foundation') {
+      announce(
+        i18n.t('srHintToFoundation', {
+          card: i18n.cardName(hint.card),
+          suit: i18n.suitName(hint.suit),
+        }),
+      );
+    } else {
+      announce(
+        i18n.t('srHintToTableau', {
+          card: i18n.cardName(hint.card),
+          col: hint.toCol + 1,
+        }),
+      );
+    }
   });
 
   undoBtn.addEventListener('click', () => {
@@ -448,19 +809,17 @@ function bootstrap(): void {
     const undone = applyUndo(profile.game);
     if (undone) {
       dialogs.closeAll();
-      applyNextState(undone);
+      if (applyNextState(undone)) {
+        sound.play('card-move');
+        announce(i18n.t('srUndo'));
+      }
     }
   });
 
   menuBtn.addEventListener('click', () => {
     persistNow();
     renderHud();
-    dialogs.openMenu(
-      profile.game,
-      profile.stats,
-      installController.getState(),
-      updateController.getState(),
-    );
+    openMenuDialog();
   });
 
   document.addEventListener('keydown', (event) => {
@@ -471,6 +830,7 @@ function bootstrap(): void {
         }
       } else if (board.hasSelection()) {
         board.clearSelection();
+        announce(i18n.t('srSelectionCleared'));
         event.preventDefault();
       }
     }
@@ -499,19 +859,25 @@ function bootstrap(): void {
     }
   }, 500);
 
-  shell.append(topbar, board.viewport, dialogs.root, dialogs.toastContainer);
+  shell.append(topbar, board.viewport, dialogs.root, dialogs.toastContainer, announcer);
   appRoot.appendChild(shell);
 
   renderAll();
   syncStatusDialogs();
 
   if (loaded.recoveredFromBroken) {
-    dialogs.showToast('Beschädigter Spielstand gesichert. Neues Spiel auf Stufe 1 gestartet.');
+    dialogs.showToast(i18n.t('toastBrokenSave'));
   }
 
   const justUpdatedVersion = updateController.consumeJustUpdatedVersion();
   if (justUpdatedVersion) {
-    dialogs.showToast(`Aktualisiert auf Version ${justUpdatedVersion}`);
+    dialogs.showToast(i18n.t('toastUpdated', { version: justUpdatedVersion }));
+  }
+
+  if (dialogs.getActiveDialog() === null && shouldShowInitialTutorial(loaded)) {
+    settings = applySettingsPatch(profile, { tutorialSeen: true });
+    saveProfile(profile);
+    dialogs.openHowToPlay(false);
   }
 }
 
